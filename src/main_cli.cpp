@@ -1,16 +1,32 @@
+#include <cerrno>
+#include <chrono>
 #include <csignal>
+#include <cstring>
+#include <ctime>
 #include <exception>
 #include <iostream>
+#include <memory>
+#include <optional>
 #include <string>
+#include <thread>
+#include <utility>
 
+#include <signal.h>
+#include <unistd.h>
+
+#include "core/duration.hpp"
 #include "core/logger.hpp"
 #include "core/profile_store.hpp"
 #include "core/route_reconciler.hpp"
 #include "core/vpn_session.hpp"
+#include "platform/live_session.hpp"
 #include "platform/paths.hpp"
 #include "platform/privilege.hpp"
+#include "platform/session_state.hpp"
 #include "platform/single_instance.hpp"
 #include "ui/console_prompter.hpp"
+#include "ui/piped_prompter.hpp"
+#include "ui/status_report.hpp"
 #include "ui/tunnel_report.hpp"
 
 #ifndef BUILD_DATE
@@ -28,6 +44,35 @@ namespace
     // The signal handler may only touch this through the async-signal-safe
     // Cancel().
     VpnSession *activeSession = nullptr;
+    volatile std::sig_atomic_t ttlReached = 0;
+
+    // Clears activeSession on every return, before the session it points at
+    // is destroyed.
+    class SessionRegistration
+    {
+    public:
+        explicit SessionRegistration(VpnSession &session)
+        {
+            activeSession = &session;
+        }
+
+        ~SessionRegistration()
+        {
+            activeSession = nullptr;
+        }
+
+        SessionRegistration(const SessionRegistration &) = delete;
+        SessionRegistration &operator=(const SessionRegistration &) = delete;
+    };
+
+    void HandleTtl(int)
+    {
+        ttlReached = 1;
+        if (activeSession != nullptr)
+        {
+            activeSession->Cancel();
+        }
+    }
 
     void HandleSignal(int)
     {
@@ -36,6 +81,11 @@ namespace
             activeSession->Cancel();
         }
     }
+
+    // Caught rather than ignored: a supervisor that closes our stderr must not
+    // kill us before vpnc-script has removed the routes and DNS, and unlike
+    // SIG_IGN a handler is reset to the default when vpnc-script is executed.
+    void HandleBrokenPipe(int) {}
 
     void PrintUsage()
     {
@@ -49,6 +99,11 @@ namespace
             << "Options:\n"
             << "  -P, --profile NAME     Use a saved connection\n"
             << "  -l, --list             List saved connections and exit\n"
+            << "      --status           Print the connection state as one JSON object and\n"
+            << "                         exit. Needs no privileges and no credentials.\n"
+            << "      --disconnect       Disconnect the running console client and wait until\n"
+            << "                         it has cleaned up. Needs root. Leaves the GUI and a\n"
+            << "                         client still logging in alone.\n"
             << "  -g, --gateway HOST     Gateway FQDN. Use the name, never an IP:\n"
             << "                         Clavister rejects IP-addressed tunnel requests\n"
             << "                         when its Host Name restriction is set.\n"
@@ -66,6 +121,15 @@ namespace
             << "                         XML auth form.\n"
             << "      --os NAME          Reported client OS: linux, linux-64 (default), win,\n"
             << "                         mac-intel, android, apple-ios\n"
+            << "      --credentials-stdin\n"
+            << "                         Read the password, then the one-time code, as the\n"
+            << "                         first two lines on stdin, for a service with no\n"
+            << "                         terminal. Needs a profile with a username. Each is\n"
+            << "                         sent once; nothing is saved and the keychain is not\n"
+            << "                         used.\n"
+            << "      --ttl DURATION     Disconnect DURATION after connecting: 12h, 30m, 45s\n"
+            << "                         or plain seconds. Counts time suspended. Exits 0\n"
+            << "                         when it fires.\n"
             << "  -d, --debug            Verbose openconnect progress output\n"
             << "      --trace            Dump raw HTTP too. Credentials are scrubbed\n"
             << "                         on a best-effort basis -- read before sharing.\n"
@@ -82,6 +146,107 @@ namespace
     {
         return index + 1 < argc;
     }
+
+    int PrintStatus()
+    {
+        const LockHolder holder = SingleInstanceLock::Query();
+        if (holder.state == LockState::QueryFailed)
+        {
+            std::cerr << "error: could not ask the instance lock: " << std::strerror(holder.error)
+                      << "\n";
+            return 1;
+        }
+
+        const char *path = SessionStateFile::DefaultPath;
+        const std::optional<SessionState> state = SessionStateFile::Load(path);
+
+        // Reporting "not connected" for a file we cannot read would hide a
+        // tunnel that is up.
+        if (!state && access(path, F_OK) == 0)
+        {
+            std::cerr << "error: could not read " << path << "\n";
+            return 1;
+        }
+
+        std::cout << StatusReport::Json(state, holder, std::time(nullptr)) << "\n";
+        return 0;
+    }
+
+    int DisconnectClient()
+    {
+        // Long enough for the BYE to the gateway and vpnc-script's cleanup.
+        constexpr std::chrono::seconds CleanupWait(10);
+        constexpr std::chrono::milliseconds PollInterval(100);
+
+        const LockHolder holder = SingleInstanceLock::Query();
+        if (holder.state == LockState::QueryFailed)
+        {
+            std::cerr << "error: could not ask the instance lock: " << std::strerror(holder.error)
+                      << "\n";
+            return 1;
+        }
+
+        if (holder.state == LockState::Free)
+        {
+            std::cerr << "error: not connected\n";
+            return 1;
+        }
+
+        const std::optional<pid_t> target =
+            DisconnectTarget(SessionStateFile::Load(SessionStateFile::DefaultPath), holder);
+        if (!target)
+        {
+            std::cerr << "error: the lock is held by "
+                      << (holder.pid == 0 ? std::string("an unknown process")
+                                          : "pid " + std::to_string(holder.pid))
+                      << ", which is not a connected console client: the GUI, or a client\n"
+                      << "       still logging in or disconnecting\n";
+            return 1;
+        }
+
+        if (kill(*target, SIGTERM) != 0)
+        {
+            const int error = errno;
+            std::cerr << "error: could not signal pid " << *target << ": " << std::strerror(error)
+                      << (error == EPERM ? " (run it with sudo)" : "") << "\n";
+            return 1;
+        }
+
+        const auto deadline = std::chrono::steady_clock::now() + CleanupWait;
+        while (SingleInstanceLock::Query().state != LockState::Free)
+        {
+            if (std::chrono::steady_clock::now() >= deadline)
+            {
+                std::cerr << "error: pid " << *target << " still holds the lock after "
+                          << CleanupWait.count() << "s\n";
+                return 1;
+            }
+            std::this_thread::sleep_for(PollInterval);
+        }
+
+        std::cerr << "disconnected\n";
+        return 0;
+    }
+
+    // An absolute wall-clock timer rather than alarm(): alarm() stops counting
+    // while the machine is suspended, and the expiry in --status is wall
+    // clock.
+    bool ArmTtlTimer(std::time_t expires)
+    {
+        struct sigevent event{};
+        event.sigev_notify = SIGEV_SIGNAL;
+        event.sigev_signo = SIGALRM;
+
+        timer_t timer{};
+        if (timer_create(CLOCK_REALTIME, &event, &timer) != 0)
+        {
+            return false;
+        }
+
+        struct itimerspec when{};
+        when.it_value.tv_sec = expires;
+        return timer_settime(timer, TIMER_ABSTIME, &when, nullptr) == 0;
+    }
 } // namespace
 
 int main(int argc, char **argv)
@@ -93,6 +258,10 @@ int main(int argc, char **argv)
         bool trace = false;
         string profileName;
         bool listProfiles = false;
+        bool showStatus = false;
+        bool disconnect = false;
+        bool credentialsFromStdin = false;
+        std::optional<std::chrono::seconds> ttl;
 
         const string storePath = Paths::ConnectionsFile();
         ProfileStore store;
@@ -119,6 +288,14 @@ int main(int argc, char **argv)
             if (arg == "-l" || arg == "--list")
             {
                 listProfiles = true;
+            }
+            else if (arg == "--status")
+            {
+                showStatus = true;
+            }
+            else if (arg == "--disconnect")
+            {
+                disconnect = true;
             }
             else if ((arg == "-P" || arg == "--profile") && NeedsValue(argc, i))
             {
@@ -160,6 +337,20 @@ int main(int argc, char **argv)
             {
                 options.reportedOs = argv[++i];
             }
+            else if (arg == "--credentials-stdin")
+            {
+                credentialsFromStdin = true;
+            }
+            else if (arg == "--ttl" && NeedsValue(argc, i))
+            {
+                ttl = ParseDuration(argv[++i]);
+                if (!ttl)
+                {
+                    std::cerr << "error: --ttl takes 12h, 30m, 45s or plain seconds, not '"
+                              << argv[i] << "'\n";
+                    return 2;
+                }
+            }
             else if (arg == "-d" || arg == "--debug")
             {
                 debug = true;
@@ -177,6 +368,16 @@ int main(int argc, char **argv)
                 PrintUsage();
                 return 2;
             }
+        }
+
+        if (showStatus)
+        {
+            return PrintStatus();
+        }
+
+        if (disconnect)
+        {
+            return DisconnectClient();
         }
 
         if (listProfiles)
@@ -228,6 +429,40 @@ int main(int argc, char **argv)
             return 2;
         }
 
+        std::unique_ptr<AuthPrompter> prompter;
+
+        if (credentialsFromStdin)
+        {
+            if (options.username.empty())
+            {
+                std::cerr << "error: --credentials-stdin needs a profile with a username\n";
+                return 2;
+            }
+
+            if (isatty(STDIN_FILENO) != 0)
+            {
+                std::cerr << "error: --credentials-stdin reads from a pipe, and stdin is a "
+                             "terminal\n";
+                return 2;
+            }
+
+            std::optional<PipedCredentials> piped = PipedPrompter::Read(std::cin);
+            if (!piped)
+            {
+                std::cerr << "error: --credentials-stdin expects two non-empty lines: the "
+                             "password, then the one-time code\n";
+                return 2;
+            }
+
+            options.rememberPassword = false;
+            options.secretAccount.clear();
+            prompter = std::make_unique<PipedPrompter>(std::move(*piped));
+        }
+        else
+        {
+            prompter = std::make_unique<ConsolePrompter>();
+        }
+
         const std::string logPath = Paths::LogFile();
         Logger::Instance().SetLogFile(logPath);
         Paths::ReturnOwnership(logPath);
@@ -238,6 +473,10 @@ int main(int argc, char **argv)
                                      : "profile=" + profileName + " from " + storePath);
         LOG_INFO("gateway=" + options.gateway + " protocol=" + options.protocol +
                  " loglevel=" + std::to_string(options.logLevel));
+        if (credentialsFromStdin)
+        {
+            LOG_INFO("credentials from stdin; keychain not used");
+        }
 
         if (trace)
         {
@@ -252,8 +491,9 @@ int main(int argc, char **argv)
         }
 
         SingleInstanceLock instanceLock;
+        const SingleInstanceLock::Result lockResult = instanceLock.Acquire();
 
-        if (instanceLock.Acquire() == SingleInstanceLock::Result::AlreadyRunning)
+        if (lockResult == SingleInstanceLock::Result::AlreadyRunning)
         {
             std::cerr << "error: " << instanceLock.HolderDescription() << " is already connected.\n"
                       << "       Only one tunnel at a time -- the console client and the GUI\n"
@@ -262,12 +502,20 @@ int main(int argc, char **argv)
             return 1;
         }
 
-        ConsolePrompter prompter;
-        VpnSession session(prompter);
-        activeSession = &session;
+        const bool lockAcquired = lockResult == SingleInstanceLock::Result::Acquired;
+        if (lockAcquired)
+        {
+            instanceLock.StartAnswering();
+        }
+
+        VpnSession session(*prompter);
+        const SessionRegistration registered(session);
 
         static_cast<void>(std::signal(SIGINT, HandleSignal));
         static_cast<void>(std::signal(SIGTERM, HandleSignal));
+        static_cast<void>(std::signal(SIGHUP, HandleSignal));
+        static_cast<void>(std::signal(SIGALRM, HandleTtl));
+        static_cast<void>(std::signal(SIGPIPE, HandleBrokenPipe));
 
         std::cerr << "connecting to " << options.gateway << " ...\n";
 
@@ -301,13 +549,46 @@ int main(int argc, char **argv)
             }
         }
 
+        SessionState state;
+        state.pid = getpid();
+        state.profile = profileName;
+        state.gateway = options.gateway;
+        state.interfaceName = session.InterfaceName();
+        state.connected = std::time(nullptr);
+
+        if (ttl)
+        {
+            state.expires = state.connected + static_cast<std::time_t>(ttl->count());
+            if (!ArmTtlTimer(state.expires))
+            {
+                LOG_ERROR(std::string("Could not arm the --ttl timer: ") + std::strerror(errno));
+                return 1;
+            }
+            LOG_INFO("disconnecting after --ttl " + std::to_string(ttl->count()) + "s");
+        }
+
+        // Without the file, --status cannot see the tunnel and a service could
+        // neither show it nor know to end it. Without the lock it could not
+        // trust the file anyway, and a second unlocked client would share it.
+        SessionStateFile stateFile(SessionStateFile::DefaultPath);
+        if (lockAcquired && !stateFile.Write(state))
+        {
+            LOG_ERROR("Could not write the session file: " + stateFile.LastError());
+            return 1;
+        }
+
         std::cerr << "tunnel is up -- press Ctrl-C to disconnect\n";
 
         const int result = session.RunMainLoop();
 
-        activeSession = nullptr;
-        std::cerr << "\ndisconnected\n";
+        if (ttlReached != 0 && result == -EINTR)
+        {
+            LOG_INFO("disconnected: --ttl reached");
+            std::cerr << "\ndisconnected: --ttl reached\n";
+            return 0;
+        }
 
+        std::cerr << "\ndisconnected\n";
         return result == 0 ? 0 : 1;
     }
     catch (const std::exception &ex)

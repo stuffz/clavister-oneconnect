@@ -21,10 +21,11 @@ public:
     virtual void ShowFormMessage(const std::string &banner, const std::string &message,
                                  const std::string &error) = 0;
 
-    // `initial` is an editable default, not a value to submit. Returning
+    // `initial` is an editable default, not a value to submit. `name` is the
+    // field's form name, which unlike the label is not localised. Returning
     // nullopt cancels the whole exchange.
-    virtual std::optional<std::string> AskText(const std::string &label, bool secret,
-                                               const std::string &initial) = 0;
+    virtual std::optional<std::string> AskText(const std::string &label, const std::string &name,
+                                               bool secret, const std::string &initial) = 0;
 
     virtual std::optional<std::string> AskChoice(const std::string &label,
                                                  const std::vector<AuthChoice> &choices) = 0;

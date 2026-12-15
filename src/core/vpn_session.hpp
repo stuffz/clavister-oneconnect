@@ -1,6 +1,5 @@
 #pragma once
 
-#include <cctype>
 #include <cstdarg>
 #include <cstdio>
 #include <ctime>
@@ -17,6 +16,7 @@
 #include "core/dtls_watchdog.hpp"
 #include "core/logger.hpp"
 #include "core/redactor.hpp"
+#include "core/second_factor.hpp"
 #include "core/stored_password.hpp"
 #include "core/tunnel_info.hpp"
 #include "core/vpnc_environment.hpp"
@@ -668,7 +668,8 @@ private:
             }
         }
 
-        const auto value = prompter.AskText(label, secret, SuggestionFor(opt, secret));
+        const auto value =
+            prompter.AskText(label, Str(opt->name), secret, SuggestionFor(opt, secret));
         if (!value)
         {
             return false;
@@ -737,26 +738,6 @@ private:
 
         storablePasswordSeen = true;
         return true;
-    }
-
-    static bool LooksLikeSecondFactor(std::string text)
-    {
-        for (char &c : text)
-        {
-            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        }
-
-        for (const char *needle :
-             {"otp", "token", "challenge", "secondary", "second", "one-time", "onetime",
-              "verification", "authenticator", "passcode", "pin", "code", "response"})
-        {
-            if (text.find(needle) != std::string::npos)
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     // Matches the option's name, not its label: labels are localised by the

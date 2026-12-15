@@ -26,9 +26,9 @@ enable_testing()
 
 set(SRC "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 
-set(CORE_TESTS dtls_watchdog ip4 redactor stored_password vpnc_environment)
-set(PLATFORM_TESTS tun_protocol)
-set(UI_TESTS profile_dialog)
+set(CORE_TESTS dtls_watchdog duration ip4 redactor stored_password vpnc_environment)
+set(PLATFORM_TESTS live_session session_state single_instance tun_protocol)
+set(UI_TESTS piped_prompter profile_dialog status_report)
 
 function(add_unit_test directory name)
     add_executable(tst_${name} "${directory}/tst_${name}.cpp")

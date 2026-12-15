@@ -32,8 +32,8 @@ public:
         }
     }
 
-    std::optional<std::string> AskText(const std::string &label, bool secret,
-                                       const std::string &initial) override
+    std::optional<std::string> AskText(const std::string &label, const std::string & /*name*/,
+                                       bool secret, const std::string &initial) override
     {
         std::cerr << Tidy(label);
 

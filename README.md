@@ -40,6 +40,14 @@ sudo oneconnect --gateway vpn.example.com
 oneconnect --list                       # what is saved; --help for the rest
 ```
 
+For a service with no terminal, `--credentials-stdin` reads the password and the one-time code as the first two lines on stdin. It needs a profile with a username, sends each credential once, and never touches the keychain. `--ttl 12h` disconnects 12 hours after connecting, counting time suspended, and exits 0.
+
+`oneconnect --status` needs no privileges and prints one JSON object with the same keys every time: `connected`, `lock_held`, `pid`, `profile`, `gateway`, `interface`, `connected_at`, `expires_at` and `seconds_left` (times in Unix seconds). Values that do not apply are `null`: everything after `pid` unless connected, `expires_at` and `seconds_left` without `--ttl`, `profile` for an ad-hoc connection. `"connected":false` with `"lock_held":true` means another instance holds the lock: the GUI, or a console client still logging in or disconnecting; `pid` names it when known. It exits 1 with nothing on stdout when it cannot ask the lock or read the session file. `sudo oneconnect --disconnect` sends SIGTERM to a connected console client and waits up to 10 s until it has said goodbye to the gateway and vpnc-script has cleaned up; it refuses the GUI and a client still logging in, and exits 1 when there is nothing to disconnect. The lock is an abstract unix socket, so `--status` must run in the host's network namespace; inside a container with its own network it always reports `"lock_held":false`.
+
+```bash
+printf '%s\n%s\n' "$password" "$otp" | sudo oneconnect --profile Work --credentials-stdin --ttl 12h
+```
+
 Connections live in `~/.config/clavister-oneconnect/connections.yaml`, shared by both binaries — [connections.yaml.example](connections.yaml.example) documents every field. Passwords go to the desktop keychain when *Remember password* is on; one-time codes are never stored. A stored password is forgotten when the gateway rejects it, not when only the one-time code fails; *Forget saved password* in the connection editor removes it by hand.
 
 In the route report, `missing` means the gateway pushed a route that `vpnc-script` failed to install, and `unexpected` is a route on the tunnel interface that was never pushed (often legitimate). The `/32` host route pinning the gateway to your physical interface is outside the tunnel interface and not listed.
