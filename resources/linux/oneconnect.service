@@ -3,7 +3,8 @@
 # root. A client on the same uid drives it over the socket; see
 # src/core/serve_protocol.hpp and docs/PRIVILEGE.md.
 #
-# NOT installed by `make install`. To use it:
+# NOT installed by `make install`. On Debian or Ubuntu, install-serve.sh next
+# to this file does all of the following from its arguments. By hand:
 #
 #   1. Set User= below, and the profile name in ExecStart.
 #   2. Put the connections file at /etc/clavister-oneconnect/connections.yaml,
