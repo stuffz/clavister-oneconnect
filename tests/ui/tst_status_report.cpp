@@ -51,6 +51,7 @@ namespace
         void reportsAnotherHolder();
         void reportsAHolderWithoutPid();
         void escapesStrings();
+        void namesTheServedProfileFirst();
     };
 
     void TestStatusReport::reportsNothingRunning()
@@ -123,6 +124,17 @@ namespace
         const std::string json = StatusReport::Json(state, HeldBy(ClientPid), Now);
         const std::string escaped = R"json("profile":"a\"b\\c\u0009d")json";
         QVERIFY(json.find(escaped) != std::string::npos);
+    }
+
+    // --serve's status says what a connect would log in to, connected or not,
+    // so a client can show the user name a password manager matches on.
+    void TestStatusReport::namesTheServedProfileFirst()
+    {
+        QCOMPARE(
+            StatusReport::WithServing(ServedProfile{"Work", "vpn.example.com", "a\"b"},
+                                      R"({"connected":false})"),
+            std::string(
+                R"json({"serving":{"profile":"Work","gateway":"vpn.example.com","user":"a\"b"},"connected":false})json"));
     }
 } // namespace
 

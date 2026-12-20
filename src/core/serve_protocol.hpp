@@ -9,7 +9,8 @@
 // --serve speaks plain lines on its unix socket, so a client needs no JSON
 // encoder to send a password and the daemon needs no JSON parser to read one:
 //
-//   status\n                         -> {"phase":"...", <the --status object>} or
+//   status\n                         -> {"phase":"...", "serving":{"profile","gateway",
+//                                       "user"}, <the --status object>} or
 //                                       {"result":"unavailable"}
 //   connect\n<password>\n<code>\n    -> {"result":"connected"} once the tunnel is up,
 //                                       {"result":"failed","reason":"..."} or

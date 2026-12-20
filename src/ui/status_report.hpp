@@ -12,9 +12,27 @@
 
 // --status: one JSON object with the same keys every time, null where a
 // value does not apply, so a reader decodes it into one fixed shape.
+// What --serve logs in to on a connect.
+struct ServedProfile
+{
+    std::string profile;
+    std::string gateway;
+    std::string user;
+};
+
 class StatusReport
 {
 public:
+    // The --status object with "serving" first.
+    static std::string WithServing(const ServedProfile &served, const std::string &statusJson)
+    {
+        const std::string head = "{\"serving\":{\"profile\":" + QuoteOrNull(served.profile) +
+                                 ",\"gateway\":" + QuoteOrNull(served.gateway) +
+                                 ",\"user\":" + QuoteOrNull(served.user) + "}";
+        const std::string rest = statusJson.substr(1);
+        return rest == "}" ? head + rest : head + "," + rest;
+    }
+
     static std::string Json(const std::optional<SessionState> &state, const LockHolder &holder,
                             std::time_t now)
     {

@@ -411,7 +411,16 @@ namespace
         ServeConfig config;
         config.socketPath = socketPath;
         config.childArguments = LoginArguments(connectionsPath, profileName, ttl, detail);
-        config.status = StatusJson;
+        const ServedProfile served{profile->name, profile->gateway, profile->username};
+        config.status = [served]() -> std::optional<std::string>
+        {
+            const std::optional<std::string> json = StatusJson();
+            if (!json)
+            {
+                return std::nullopt;
+            }
+            return StatusReport::WithServing(served, *json);
+        };
 
         ServeDaemon daemon(std::move(config));
         return daemon.Run();
