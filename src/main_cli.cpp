@@ -1,27 +1,35 @@
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <csignal>
 #include <cstring>
 #include <ctime>
 #include <exception>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
+#include <fcntl.h>
 #include <signal.h>
+#include <sys/prctl.h>
 #include <unistd.h>
 
 #include "core/duration.hpp"
 #include "core/logger.hpp"
+#include "core/login_failure.hpp"
 #include "core/profile_store.hpp"
 #include "core/route_reconciler.hpp"
+#include "core/serve_protocol.hpp"
 #include "core/vpn_session.hpp"
 #include "platform/live_session.hpp"
 #include "platform/paths.hpp"
 #include "platform/privilege.hpp"
+#include "platform/serve_daemon.hpp"
 #include "platform/session_state.hpp"
 #include "platform/single_instance.hpp"
 #include "ui/console_prompter.hpp"
@@ -87,6 +95,89 @@ namespace
     // SIG_IGN a handler is reset to the default when vpnc-script is executed.
     void HandleBrokenPipe(int) {}
 
+    enum class LogDetail
+    {
+        Normal,
+        Debug,
+        Trace
+    };
+
+    // Whether a command-line option changed a connection setting.
+    bool OverridesProfile(const SessionOptions &options)
+    {
+        const SessionOptions defaults;
+        return options.gateway != defaults.gateway || options.protocol != defaults.protocol ||
+               options.caFile != defaults.caFile ||
+               options.interfaceName != defaults.interfaceName ||
+               options.vpncScript != defaults.vpncScript ||
+               options.dtlsAttemptPeriod != defaults.dtlsAttemptPeriod ||
+               options.ignorePushedDns != defaults.ignorePushedDns ||
+               options.userAgent != defaults.userAgent || options.reportedOs != defaults.reportedOs;
+    }
+
+    // The DTLS watchdog and the path MTU correction run only when the
+    // mainloop refreshes its stats, which it does on request; the GUI asks
+    // on a timer, and so does this. Joined before the session is destroyed.
+    class RefreshTicker
+    {
+    public:
+        explicit RefreshTicker(VpnSession &session)
+            : thread(
+                  [this, &session]
+                  {
+                      Tick(session);
+                  })
+        {
+        }
+
+        ~RefreshTicker()
+        {
+            {
+                const std::lock_guard<std::mutex> lock(mutex);
+                stopped = true;
+            }
+            wake.notify_one();
+            thread.join();
+        }
+
+        RefreshTicker(const RefreshTicker &) = delete;
+        RefreshTicker &operator=(const RefreshTicker &) = delete;
+
+    private:
+        // The GUI's interval (src/ui/qt/vpn_controller.hpp).
+        static constexpr std::chrono::seconds Interval{2};
+
+        void Tick(VpnSession &session)
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+            while (!wake.wait_for(lock, Interval,
+                                  [this]
+                                  {
+                                      return stopped;
+                                  }))
+            {
+                session.RequestRefresh();
+            }
+        }
+
+        std::mutex mutex;
+        std::condition_variable wake;
+        bool stopped = false;
+        std::thread thread;
+    };
+
+    // --events-fd: one line per outcome for --serve, which started us.
+    void ReportEvent(int fd, const std::string &event)
+    {
+        if (fd < 0)
+        {
+            return;
+        }
+        const std::string line = event + "\n";
+        const ssize_t written = write(fd, line.data(), line.size());
+        static_cast<void>(written);
+    }
+
     void PrintUsage()
     {
         std::cout
@@ -133,6 +224,14 @@ namespace
             << "  -d, --debug            Verbose openconnect progress output\n"
             << "      --trace            Dump raw HTTP too. Credentials are scrubbed\n"
             << "                         on a best-effort basis -- read before sharing.\n"
+            << "      --connections PATH Read saved connections from PATH instead of the\n"
+            << "                         file above; --serve passes it on\n"
+            << "      --serve SOCKET     Run as a daemon answering on the unix socket\n"
+            << "                         SOCKET; each connect logs --profile in with\n"
+            << "                         --credentials-stdin and --ttl. See\n"
+            << "                         src/core/serve_protocol.hpp for the protocol\n"
+            << "      --events-fd N      Write connected or failed <reason> to fd N\n"
+            << "                         (used by --serve)\n"
             << "  -v, --version          Print version and exit\n"
             << "  -h, --help             This text\n";
     }
@@ -147,14 +246,14 @@ namespace
         return index + 1 < argc;
     }
 
-    int PrintStatus()
+    std::optional<std::string> StatusJson()
     {
         const LockHolder holder = SingleInstanceLock::Query();
         if (holder.state == LockState::QueryFailed)
         {
             std::cerr << "error: could not ask the instance lock: " << std::strerror(holder.error)
                       << "\n";
-            return 1;
+            return std::nullopt;
         }
 
         const char *path = SessionStateFile::DefaultPath;
@@ -165,11 +264,51 @@ namespace
         if (!state && access(path, F_OK) == 0)
         {
             std::cerr << "error: could not read " << path << "\n";
+            return std::nullopt;
+        }
+
+        return StatusReport::Json(state, holder, std::time(nullptr));
+    }
+
+    int PrintStatus()
+    {
+        const std::optional<std::string> json = StatusJson();
+        if (!json)
+        {
             return 1;
         }
 
-        std::cout << StatusReport::Json(state, holder, std::time(nullptr)) << "\n";
+        std::cout << *json << "\n";
         return 0;
+    }
+
+    // What --serve runs for each connect: the same binary, logging the
+    // profile in from stdin and reporting on ServeDaemon::ChildEventsFd.
+    std::vector<std::string> LoginArguments(const string &connectionsPath, const string &profile,
+                                            const std::optional<std::chrono::seconds> &ttl,
+                                            LogDetail detail)
+    {
+        std::vector<std::string> arguments;
+        if (!connectionsPath.empty())
+        {
+            arguments.insert(arguments.end(), {"--connections", connectionsPath});
+        }
+        arguments.insert(arguments.end(),
+                         {"--profile", profile, "--credentials-stdin", "--events-fd",
+                          std::to_string(ServeDaemon::ChildEventsFd)});
+        if (ttl)
+        {
+            arguments.insert(arguments.end(), {"--ttl", std::to_string(ttl->count())});
+        }
+        if (detail == LogDetail::Debug)
+        {
+            arguments.emplace_back("--debug");
+        }
+        if (detail == LogDetail::Trace)
+        {
+            arguments.emplace_back("--trace");
+        }
+        return arguments;
     }
 
     int DisconnectClient()
@@ -228,6 +367,74 @@ namespace
         return 0;
     }
 
+    // Runs --serve after checking what every login will need, so a bad
+    // profile fails at start, not on the first connect.
+    int Serve(const string &socketPath, ProfileStore &store, const string &connectionsPath,
+              const string &profileName, const std::optional<std::chrono::seconds> &ttl,
+              LogDetail detail)
+    {
+        const ConnectionProfile *profile = profileName.empty() ? nullptr : store.Find(profileName);
+        if (profile == nullptr || profile->username.empty() || profile->interfaceName.empty())
+        {
+            std::cerr << "error: --serve needs --profile naming a saved connection with a\n"
+                         "       username and a fixed interface (the polkit rule that lets\n"
+                         "       vpnc-script set DNS matches the interface by name)\n";
+            return 2;
+        }
+
+        if (!Privilege::HasNetworkAdmin())
+        {
+            std::cerr << "error: insufficient privileges\n" << Privilege::Explanation() << "\n";
+            return 1;
+        }
+
+        // Without root, the daemon's own user must not be able to choose what
+        // runs with its capability: vpnc_script, through the connections file.
+        const string script =
+            profile->vpncScript.empty() ? VpncScript::Find() : profile->vpncScript;
+        if (geteuid() != 0 &&
+            (connectionsPath.empty() || !Privilege::RootControlled(connectionsPath) ||
+             !Privilege::RootControlled(script)))
+        {
+            std::cerr << "error: --serve without root needs --connections and vpnc-script\n"
+                         "       ('"
+                      << script
+                      << "') owned by root and writable by no one\n"
+                         "       else, all the way up to /\n";
+            return 2;
+        }
+
+        // Its user may signal it, so it must not dump core: a dump would hold
+        // the credentials of a login in progress.
+        prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+
+        ServeConfig config;
+        config.socketPath = socketPath;
+        config.childArguments = LoginArguments(connectionsPath, profileName, ttl, detail);
+        config.status = StatusJson;
+
+        ServeDaemon daemon(std::move(config));
+        return daemon.Run();
+    }
+
+    // An open descriptor, marked close-on-exec so vpnc-script does not get it.
+    int ParseFd(const string &text)
+    {
+        if (text.empty() || text.find_first_not_of("0123456789") != string::npos || text.size() > 4)
+        {
+            return -1;
+        }
+
+        const int fd = std::stoi(text);
+        const int flags = fcntl(fd, F_GETFD);
+        if (flags < 0 ||
+            fcntl(fd, F_SETFD, static_cast<int>(static_cast<unsigned>(flags) | FD_CLOEXEC)) != 0)
+        {
+            return -1;
+        }
+        return fd;
+    }
+
     // An absolute wall-clock timer rather than alarm(): alarm() stops counting
     // while the machine is suspended, and the expiry in --status is wall
     // clock.
@@ -262,14 +469,9 @@ int main(int argc, char **argv)
         bool disconnect = false;
         bool credentialsFromStdin = false;
         std::optional<std::chrono::seconds> ttl;
-
-        const string storePath = Paths::ConnectionsFile();
-        ProfileStore store;
-        if (!store.Load(storePath))
-        {
-            std::cerr << "warning: could not read " << storePath << ": " << store.LastError()
-                      << "\n";
-        }
+        string connectionsPath;
+        string serveSocket;
+        int eventsFd = -1;
 
         for (int i = 1; i < argc; ++i)
         {
@@ -351,6 +553,24 @@ int main(int argc, char **argv)
                     return 2;
                 }
             }
+            else if (arg == "--connections" && NeedsValue(argc, i))
+            {
+                connectionsPath = argv[++i];
+            }
+            else if (arg == "--serve" && NeedsValue(argc, i))
+            {
+                serveSocket = argv[++i];
+            }
+            else if (arg == "--events-fd" && NeedsValue(argc, i))
+            {
+                eventsFd = ParseFd(argv[++i]);
+                if (eventsFd < 0)
+                {
+                    std::cerr << "error: --events-fd takes an open file descriptor, not '"
+                              << argv[i] << "'\n";
+                    return 2;
+                }
+            }
             else if (arg == "-d" || arg == "--debug")
             {
                 debug = true;
@@ -368,6 +588,34 @@ int main(int argc, char **argv)
                 PrintUsage();
                 return 2;
             }
+        }
+
+        const string storePath =
+            connectionsPath.empty() ? Paths::ConnectionsFile() : connectionsPath;
+        ProfileStore store;
+        if (!store.Load(storePath))
+        {
+            std::cerr << "warning: could not read " << storePath << ": " << store.LastError()
+                      << "\n";
+        }
+
+        if (!serveSocket.empty())
+        {
+            if (credentialsFromStdin || showStatus || disconnect || listProfiles || eventsFd >= 0)
+            {
+                std::cerr << "error: --serve does not combine with --credentials-stdin, --status,\n"
+                             "       --disconnect, --list or --events-fd\n";
+                return 2;
+            }
+            // Each login takes the profile as it is; an override would be dropped.
+            if (OverridesProfile(options))
+            {
+                std::cerr << "error: --serve takes connection settings from the profile only\n";
+                return 2;
+            }
+            const LogDetail detail =
+                trace ? LogDetail::Trace : (debug ? LogDetail::Debug : LogDetail::Normal);
+            return Serve(serveSocket, store, connectionsPath, profileName, ttl, detail);
         }
 
         if (showStatus)
@@ -430,6 +678,7 @@ int main(int argc, char **argv)
         }
 
         std::unique_ptr<AuthPrompter> prompter;
+        const PipedPrompter *piped = nullptr;
 
         if (credentialsFromStdin)
         {
@@ -446,8 +695,10 @@ int main(int argc, char **argv)
                 return 2;
             }
 
-            std::optional<PipedCredentials> piped = PipedPrompter::Read(std::cin);
-            if (!piped)
+            // The same uid may signal us; a core dump would hold the password.
+            prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+            std::optional<PipedCredentials> credentials = PipedPrompter::Read(std::cin);
+            if (!credentials)
             {
                 std::cerr << "error: --credentials-stdin expects two non-empty lines: the "
                              "password, then the one-time code\n";
@@ -456,7 +707,9 @@ int main(int argc, char **argv)
 
             options.rememberPassword = false;
             options.secretAccount.clear();
-            prompter = std::make_unique<PipedPrompter>(std::move(*piped));
+            auto pipedPrompter = std::make_unique<PipedPrompter>(std::move(*credentials));
+            piped = pipedPrompter.get();
+            prompter = std::move(pipedPrompter);
         }
         else
         {
@@ -521,6 +774,9 @@ int main(int argc, char **argv)
 
         if (!session.Connect(options))
         {
+            ReportEvent(eventsFd, ServeProtocol::FailedEvent(ClassifyLoginFailure(
+                                      session.Verdict(),
+                                      piped != nullptr ? piped->Used() : CredentialUse{})));
             std::cerr << "\nconnection failed.\n"
                       << "  log:   " << logPath << "\n"
                       << "  retry: --debug for the openconnect exchange, --trace for raw HTTP\n";
@@ -577,9 +833,14 @@ int main(int argc, char **argv)
             return 1;
         }
 
+        ReportEvent(eventsFd, ServeProtocol::ConnectedEvent());
         std::cerr << "tunnel is up -- press Ctrl-C to disconnect\n";
 
-        const int result = session.RunMainLoop();
+        int result = 0;
+        {
+            const RefreshTicker ticker(session);
+            result = session.RunMainLoop();
+        }
 
         if (ttlReached != 0 && result == -EINTR)
         {

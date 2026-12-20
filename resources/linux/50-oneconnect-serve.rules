@@ -1,0 +1,45 @@
+/* For `oneconnect --serve` (resources/linux/oneconnect.service): let its user
+ * set DNS on the VPN interface through systemd-resolved.
+ *
+ * NOT installed by default. The daemon runs with CAP_NET_ADMIN but not as
+ * root, and systemd-resolved lets only root skip polkit, so without this
+ * vpnc-script's `resolvectl dns` and `resolvectl domain` are refused.
+ *
+ *   Set USER and INTERFACE below to the unit's User= and the profile's
+ *   `interface:`, then
+ *   sudo install -Dm644 resources/linux/50-oneconnect-serve.rules \
+ *        /etc/polkit-1/rules.d/50-oneconnect-serve.rules
+ *
+ * To undo, delete that file; polkit reloads rules by itself.
+ *
+ * WHAT THIS GRANTS, PLAINLY
+ *
+ * Any process running as USER, in any session or none, can set the DNS
+ * servers and search domains of INTERFACE and revert them, while INTERFACE
+ * exists. Not other interfaces, and none of resolved's other settings.
+ *
+ * That is still a lot: the domain `~.` on INTERFACE sends every lookup on
+ * the machine, root's included, to the servers set there, and `~example.com`
+ * takes over chosen names. polkit is told the interface, not the values, so
+ * a rule cannot tell those apart from what vpnc-script sets. Anything that
+ * runs as USER can take over the machine's DNS while the VPN is up.
+ *
+ * The interface name is the fence for the rest, which is why --serve refuses
+ * a profile without a fixed `interface:`.
+ */
+
+polkit.addRule(function (action, subject) {
+    var USER = "youruser";
+    var INTERFACE = "vpn0";
+    var allowed = [
+        "org.freedesktop.resolve1.set-dns-servers",
+        "org.freedesktop.resolve1.set-domains",
+        "org.freedesktop.resolve1.revert"
+    ];
+
+    if (subject.user === USER &&
+        allowed.indexOf(action.id) >= 0 &&
+        action.lookup("interface") === INTERFACE) {
+        return polkit.Result.YES;
+    }
+});

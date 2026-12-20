@@ -19,7 +19,7 @@ libopenconnect supports the right architecture directly: `openconnect_setup_tun_
 | --- | --- | --- |
 | `oneconnect-gui` | your uid | Qt, openconnect, yaml-cpp, libsecret |
 | `oneconnect-helper` | root, via pkexec | libc only |
-| `oneconnect` (console) | root | openconnect, yaml-cpp, libsecret |
+| `oneconnect` (console) | root, or `CAP_NET_ADMIN` alone | openconnect, yaml-cpp, libsecret |
 
 The helper connects *out* to a socket the GUI is listening on, so no root-owned endpoint sits on the system waiting to be found. Both ends check the other: the helper verifies the peer is the uid polkit authenticated (`PKEXEC_UID`) and that the socket is owned by that uid; the client verifies the peer is uid 0.
 
@@ -46,4 +46,15 @@ The shipped policy uses `auth_admin_keep`, the right default for anyone else ins
 ## What is deliberately not done
 
 - **No setuid binary.** That would mean a program that parses YAML, speaks TLS and links Qt running with permanent elevated privilege.
-- **No persistent daemon.** A root daemon idling between connections is a larger target than a helper spawned per connection and gone afterwards. (NetworkManager's persistent-daemon-plus-polkit design is the same architecture with a different lifetime tradeoff.)
+- **No persistent root daemon.** A root daemon idling between connections is a larger target than a helper spawned per connection and gone afterwards. (NetworkManager's persistent-daemon-plus-polkit design is the same architecture with a different lifetime tradeoff.) `--serve` is persistent but not root; see below.
+
+## The daemon without root
+
+`oneconnect --serve` is for a machine driven by a program rather than a person at a tray icon. [resources/linux/oneconnect.service](../resources/linux/oneconnect.service) runs it as an ordinary user with `AmbientCapabilities=CAP_NET_ADMIN` and that capability as its whole bounding set. No helper and no polkit prompt are involved: the capability is what creating the tun device, `ip addr` and `ip route` need, and the console client and vpnc-script inherit it through exec.
+
+- **DNS is the exception.** systemd-resolved lets only uid 0 skip polkit, so the capability does not cover `resolvectl dns`. [50-oneconnect-serve.rules](../resources/linux/50-oneconnect-serve.rules) grants the daemon's user `set-dns-servers`, `set-domains` and `revert` on the profile's fixed interface name and nothing else. That is more than it sounds: a `~.` domain on that interface routes every lookup on the machine to the servers set there, so anything running as that user can take over the machine's DNS while the VPN is up. polkit sees the interface, not the values, so no rule can narrow it.
+- **Its own user cannot take the capability.** The kernel refuses to let a process trace one that holds capabilities it lacks, so other processes of the same uid cannot ptrace their way into `CAP_NET_ADMIN`.
+- **Its own user must not choose what it runs.** vpnc-script runs with the capability, so its path comes from a connections file owned by root (`--connections`), never from the user's home. Without root, `--serve` refuses to start unless the connections file and vpnc-script are root's and writable by no one else, along with every directory above them. vpnc-script's own state directory, `/run/vpnc`, is a tmpfs private to the unit, since the default route it restores at disconnect is read from there.
+- **No core dumps.** Its user may signal it, so the daemon and every login mark themselves non-dumpable and the unit sets `LimitCORE=0`; a dump would hold the credentials of a login in progress, or the session cookie.
+- **The socket is the user's.** It is created owner-only, and every client's `SO_PEERCRED` uid is compared to the daemon's own; a client of another uid is closed unanswered. Anything that can reach the socket as that user can connect and disconnect the tunnel, which is the point.
+- **A login is its own process.** Each connect forks and executes the console client with `--credentials-stdin`; the password and code cross a pipe once. The daemon overwrites the buffers it keeps them in, but that is best effort: copies made when a string grows are freed without being overwritten. A crash in libopenconnect ends that login, not the daemon.

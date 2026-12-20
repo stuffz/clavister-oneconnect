@@ -8,6 +8,7 @@
 
 #include "core/auth_prompter.hpp"
 #include "core/logger.hpp"
+#include "core/login_failure.hpp"
 #include "core/second_factor.hpp"
 #include "ui/console_prompter.hpp"
 
@@ -92,6 +93,12 @@ public:
         LOG_ERROR("The gateway asked to choose '" + label +
                   "', which --credentials-stdin cannot answer. Connect interactively.");
         return std::nullopt;
+    }
+
+    // Read() refuses empty lines, so a credential that is now empty was sent.
+    CredentialUse Used() const
+    {
+        return CredentialUse{credentials.password.empty(), credentials.oneTimeCode.empty()};
     }
 
 private:

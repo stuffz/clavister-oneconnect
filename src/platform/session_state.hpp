@@ -111,8 +111,8 @@ private:
 class SessionStateFile
 {
 public:
-    // Root-owned and on tmpfs: no user can plant links in it, and a reboot
-    // clears what a killed client left.
+    // On tmpfs, so a reboot clears what a killed client left. Root's, except
+    // under --serve, where it belongs to the daemon's user.
     static constexpr const char *DefaultPath = "/run/clavister-oneconnect/session";
 
     explicit SessionStateFile(std::string statePath) : path(std::move(statePath)) {}
@@ -155,8 +155,11 @@ public:
             return Fail("could not create " + directory);
         }
 
+        // O_EXCL creates the file or fails, and never follows a link: under
+        // --serve the directory is that user's, who may have left one here.
         const std::string temporary = path + ".tmp";
-        const int fd = open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, FileMode);
+        static_cast<void>(unlink(temporary.c_str()));
+        const int fd = open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, FileMode);
         if (fd < 0)
         {
             return Fail("could not create " + temporary);

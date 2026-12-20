@@ -26,8 +26,9 @@ enable_testing()
 
 set(SRC "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 
-set(CORE_TESTS dtls_watchdog duration ip4 redactor stored_password vpnc_environment)
-set(PLATFORM_TESTS live_session session_state single_instance tun_protocol)
+set(CORE_TESTS dtls_watchdog duration ip4 redactor serve_protocol stored_password vpnc_environment
+               vpn_session)
+set(PLATFORM_TESTS live_session serve_daemon session_state single_instance tun_protocol)
 set(UI_TESTS piped_prompter profile_dialog status_report)
 
 function(add_unit_test directory name)
@@ -57,3 +58,6 @@ foreach(test IN LISTS UI_TESTS)
 endforeach()
 
 target_link_libraries(tst_vpnc_environment PRIVATE PkgConfig::OPENCONNECT)
+# vpn_session.hpp runs a real libopenconnect login and reaches the keychain.
+target_link_libraries(tst_vpn_session PRIVATE PkgConfig::OPENCONNECT PkgConfig::LIBSECRET)
+target_compile_definitions(tst_vpn_session PRIVATE QT_NO_KEYWORDS)

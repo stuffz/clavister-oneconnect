@@ -79,6 +79,7 @@ namespace
         void answersCodeSentAsPassword();
         void sendsPasswordOnlyOnce();
         void sendsCodeOnlyOnce();
+        void reportsWhatWasSent();
         void refusesFieldItCannotAnswer();
         void takesTheOnlyChoice();
         void refusesRealChoice();
@@ -187,6 +188,25 @@ namespace
         PipedPrompter prompter = MakePrompter();
         QVERIFY(prompter.AskText("OTP:", "otp", false, "").has_value());
         QVERIFY(!prompter.AskText("OTP:", "otp", false, "").has_value());
+    }
+
+    // --serve tells a refused password from a refused code by what the
+    // gateway asked for.
+    void TestPipedPrompter::reportsWhatWasSent()
+    {
+        PipedPrompter prompter = MakePrompter();
+        QVERIFY(!prompter.Used().passwordSent);
+        QVERIFY(!prompter.Used().codeSent);
+
+        QVERIFY(prompter.AskText("Username:", "username", false, "alice").has_value());
+        QVERIFY(!prompter.Used().passwordSent);
+
+        QVERIFY(prompter.AskText("Password:", "password", true, "").has_value());
+        QVERIFY(prompter.Used().passwordSent);
+        QVERIFY(!prompter.Used().codeSent);
+
+        QVERIFY(prompter.AskText("OTP:", "otp", false, "").has_value());
+        QVERIFY(prompter.Used().codeSent);
     }
 
     void TestPipedPrompter::refusesFieldItCannotAnswer()

@@ -8,6 +8,7 @@
 #include <QTest>
 
 #include <sys/stat.h>
+#include <unistd.h>
 
 namespace
 {
@@ -51,6 +52,7 @@ namespace
         void writesTheFile();
         void createsTheDirectory();
         void replacesAStaleFile();
+        void followsNoLinkAtTheTemporaryFile();
         void removesTheFileWhenDone();
         void loadsNothingWhenMissing();
     };
@@ -154,6 +156,23 @@ namespace
         QVERIFY(file.Write(SampleState()));
 
         QCOMPARE(ReadFile(path), SampleState().Format());
+    }
+
+    // The directory may belong to the --serve user, and a link there must
+    // not steer a later root write to some other file.
+    void TestSessionState::followsNoLinkAtTheTemporaryFile()
+    {
+        QTemporaryDir dir;
+        const std::string path = dir.filePath("session").toStdString();
+        const std::string target = dir.filePath("target").toStdString();
+        std::ofstream(target) << "untouched\n";
+        QCOMPARE(symlink(target.c_str(), (path + ".tmp").c_str()), 0);
+
+        SessionStateFile file(path);
+        const bool written = file.Write(SampleState());
+        static_cast<void>(written);
+
+        QCOMPARE(ReadFile(target), std::string("untouched\n"));
     }
 
     void TestSessionState::removesTheFileWhenDone()

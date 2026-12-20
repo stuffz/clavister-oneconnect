@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+#include <cerrno>
 #include <cstdarg>
 #include <cstdio>
 #include <ctime>
@@ -15,6 +17,7 @@
 #include "core/auth_prompter.hpp"
 #include "core/dtls_watchdog.hpp"
 #include "core/logger.hpp"
+#include "core/login_failure.hpp"
 #include "core/redactor.hpp"
 #include "core/second_factor.hpp"
 #include "core/stored_password.hpp"
@@ -133,6 +136,12 @@ public:
             commandFd = writeFd;
         }
 
+        // A Cancel() from before the pipe existed found nowhere to write.
+        if (cancelRequested)
+        {
+            SendCommand(OC_CMD_CANCEL);
+        }
+
         if (!options.caFile.empty())
         {
             openconnect_set_cafile(vpninfo, options.caFile.c_str());
@@ -146,9 +155,11 @@ public:
 
         openconnect_set_hostname(vpninfo, options.gateway.c_str());
 
-        if (openconnect_obtain_cookie(vpninfo) != 0)
+        const int loginResult = openconnect_obtain_cookie(vpninfo);
+        if (loginResult != 0)
         {
             LOG_ERROR("Authentication failed or was cancelled");
+            verdict = loginResult == -EPERM ? LoginVerdict::Refused : LoginVerdict::NotRefused;
 
             // Retrying a stale stored password on every connect is how an
             // account gets locked out.
@@ -250,9 +261,11 @@ public:
         }
     }
 
-    // Async-signal-safe: only writes a byte to the pipe openconnect is polling.
+    // Async-signal-safe: only writes a byte to the pipe openconnect is polling,
+    // or, before Connect() has made that pipe, leaves a note it acts on.
     void Cancel()
     {
+        cancelRequested = true;
         SendCommand(OC_CMD_CANCEL);
     }
 
@@ -279,6 +292,12 @@ public:
     {
         const std::lock_guard<std::mutex> lock(infoMutex);
         return stats;
+    }
+
+    // Whether the gateway refused the login of a failed Connect().
+    LoginVerdict Verdict() const
+    {
+        return verdict;
     }
 
     std::string InterfaceName() const
@@ -779,4 +798,7 @@ private:
     StoredPasswordTracker storedPassword;
     int formsSeen = 0;
     bool storablePasswordSeen = false;
+    LoginVerdict verdict = LoginVerdict::NotRefused;
+    std::atomic<bool> cancelRequested{false};
+    static_assert(std::atomic<bool>::is_always_lock_free, "Cancel() runs in signal handlers");
 };

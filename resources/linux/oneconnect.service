@@ -1,0 +1,70 @@
+# Example unit for `oneconnect --serve`: a VPN daemon that runs as an
+# ordinary user with CAP_NET_ADMIN and nothing else, so no process in it is
+# root. A client on the same uid drives it over the socket; see
+# src/core/serve_protocol.hpp and docs/PRIVILEGE.md.
+#
+# NOT installed by `make install`. To use it:
+#
+#   1. Set User= below, and the profile name in ExecStart.
+#   2. Put the connections file at /etc/clavister-oneconnect/connections.yaml,
+#      owned by root. Not in the user's home: the daemon must not read a file
+#      that its own user, or anything running as that user, can edit -- its
+#      vpnc_script runs with CAP_NET_ADMIN. --serve refuses to start unless
+#      that file and vpnc-script are root's all the way up to /. Give the
+#      profile a fixed `interface:` for the polkit rule to match.
+#   3. Install 50-oneconnect-serve.rules, or vpnc-script's DNS changes through
+#      systemd-resolved are refused.
+#   4. sudo install -Dm644 resources/linux/oneconnect.service \
+#           /etc/systemd/system/oneconnect.service
+#      sudo systemctl daemon-reload && sudo systemctl enable --now oneconnect
+#
+# DNS must go through systemd-resolved: ProtectSystem=strict keeps vpnc-script
+# from rewriting /etc/resolv.conf. vpnc-script picks resolved only when the
+# hosts: line of /etc/nsswitch.conf names `resolve` (Debian: libnss-resolve);
+# otherwise DNS stays on the physical link without an error.
+
+[Unit]
+Description=Clavister OneConnect VPN daemon
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=youruser
+ExecStart=/usr/local/bin/oneconnect --serve /run/clavister-oneconnect/control \
+    --connections /etc/clavister-oneconnect/connections.yaml --profile Work --ttl 12h
+
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+
+# The socket (0600) and the session file --status reads (0644). Preserved
+# across restarts so a container that bind-mounts the directory keeps seeing
+# the new socket.
+RuntimeDirectory=clavister-oneconnect
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+
+# vpnc-script keeps the default route it restores at disconnect in /run/vpnc.
+# A directory the user could write there would let them choose that route, so
+# it is a tmpfs only this unit's mount namespace sees; nothing outside can
+# reach it, which is why the mode can be open.
+TemporaryFileSystem=/run/vpnc:mode=1777
+
+# The daemon's user may signal it, and a core dump would hold a login's
+# credentials. The program also marks itself non-dumpable.
+LimitCORE=0
+
+# The log, at /var/log/oneconnect/clavister-oneconnect/oneconnect.log.
+LogsDirectory=oneconnect
+Environment=XDG_STATE_HOME=%L/oneconnect
+
+ProtectSystem=strict
+# Load-bearing, not just hardening: libraries take this process for an
+# unprivileged one and would read configuration from the user's home.
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target
