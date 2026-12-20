@@ -26,8 +26,8 @@ enable_testing()
 
 set(SRC "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 
-set(CORE_TESTS dtls_watchdog duration ip4 redactor serve_protocol stored_password vpnc_environment
-               vpn_session)
+set(CORE_TESTS dtls_watchdog duration ip4 redactor serve_protocol session_end stored_password
+               vpnc_environment vpn_session)
 set(PLATFORM_TESTS live_session privilege serve_daemon session_state single_instance tun_protocol)
 set(UI_TESTS piped_prompter profile_dialog status_report)
 

@@ -20,6 +20,7 @@
 #include "core/login_failure.hpp"
 #include "core/redactor.hpp"
 #include "core/second_factor.hpp"
+#include "core/session_end.hpp"
 #include "core/stored_password.hpp"
 #include "core/tunnel_info.hpp"
 #include "core/vpnc_environment.hpp"
@@ -250,6 +251,7 @@ public:
             return -1;
         }
 
+        inMainLoop = true;
         for (;;)
         {
             const int result =
@@ -260,7 +262,8 @@ public:
             // CONNECT, and with it a DTLS session the gateway will answer.
             if (result != 0 || !reconnectPending)
             {
-                return result;
+                inMainLoop = false;
+                return result == -EINTR && resumeRefused ? -EPERM : result;
             }
 
             reconnectPending = false;
@@ -568,6 +571,14 @@ private:
         // barrier between a debug session and a credential on disk.
         const std::string message = Redactor::Scrub(rawMessage);
 
+        // Connect() fails on a refused CONNECT by itself; only a reconnect
+        // inside the mainloop would retry one.
+        if (level == PRG_ERR && inMainLoop && !resumeRefused && IsResumeRefusal(message))
+        {
+            resumeRefused = true;
+            SendCommand(OC_CMD_CANCEL);
+        }
+
         switch (level)
         {
         case PRG_ERR:
@@ -800,6 +811,9 @@ private:
     int appliedMtu = 0;
     DtlsWatchdog dtlsWatchdog;
     bool reconnectPending = false;
+    // Both live on the mainloop thread.
+    bool inMainLoop = false;
+    bool resumeRefused = false;
     std::string pendingPassword;
     StoredPasswordTracker storedPassword;
     int formsSeen = 0;

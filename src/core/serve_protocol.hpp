@@ -5,12 +5,13 @@
 #include <string>
 
 #include "core/login_failure.hpp"
+#include "core/session_end.hpp"
 
 // --serve speaks plain lines on its unix socket, so a client needs no JSON
 // encoder to send a password and the daemon needs no JSON parser to read one:
 //
-//   status\n                         -> {"phase":"...", "serving":{"profile","gateway",
-//                                       "user"}, <the --status object>} or
+//   status\n                         -> {"phase":"...", "ended":"...", "serving":{"profile",
+//                                       "gateway","user"}, <the --status object>} or
 //                                       {"result":"unavailable"}
 //   connect\n<password>\n<code>\n    -> {"result":"connected"} once the tunnel is up,
 //                                       {"result":"failed","reason":"..."} or
@@ -22,9 +23,12 @@
 //   or none within the time allowed
 //
 // "failed" also covers a login that could not be started (pipe or fork).
+// "ended" is there while idle after a session that was up ended without a
+// disconnect: "gateway" (it refused to resume the session), "ttl" or "lost"
+// (the client exited without saying why). The next connect clears it.
 // One request per connection; each answer is one JSON line. The console
-// client the daemon starts reports back on --events-fd with "connected" or
-// "failed <reason>".
+// client the daemon starts reports back on --events-fd with "connected",
+// "failed <reason>" or "ended <gateway|ttl>".
 
 enum class ServeVerb
 {
@@ -50,13 +54,15 @@ enum class ParseState
 enum class ChildEventKind
 {
     Connected,
-    Failed
+    Failed,
+    Ended
 };
 
 struct ChildEvent
 {
     ChildEventKind kind = ChildEventKind::Failed;
     LoginFailure failure = LoginFailure::Other;
+    SessionEnd end = SessionEnd::Lost;
 };
 
 enum class ServePhase
@@ -137,6 +143,11 @@ public:
         return std::string("failed ") + FailureName(failure);
     }
 
+    static std::string EndedEvent(SessionEnd end)
+    {
+        return std::string("ended ") + EndName(end);
+    }
+
     static std::optional<ChildEvent> ParseChildEvent(const std::string &line)
     {
         if (line == ConnectedEvent())
@@ -153,6 +164,15 @@ public:
             }
         }
 
+        // Lost is the daemon's word for a client that died without one.
+        for (const SessionEnd end : {SessionEnd::Gateway, SessionEnd::Ttl})
+        {
+            if (line == EndedEvent(end))
+            {
+                return ChildEvent{ChildEventKind::Ended, LoginFailure::Other, end};
+            }
+        }
+
         return std::nullopt;
     }
 
@@ -160,7 +180,17 @@ public:
     // front: a client reads one shape whether it asks the daemon or the CLI.
     static std::string WithPhase(ServePhase phase, const std::string &statusJson)
     {
-        const std::string head = std::string("{\"phase\":\"") + PhaseName(phase) + "\"";
+        return WithPhase(phase, std::nullopt, statusJson);
+    }
+
+    static std::string WithPhase(ServePhase phase, std::optional<SessionEnd> ended,
+                                 const std::string &statusJson)
+    {
+        std::string head = std::string("{\"phase\":\"") + PhaseName(phase) + "\"";
+        if (ended)
+        {
+            head += std::string(",\"ended\":\"") + EndName(*ended) + "\"";
+        }
         const std::string rest = statusJson.substr(1);
         return rest == "}" ? head + rest : head + "," + rest;
     }
@@ -207,6 +237,20 @@ private:
             break;
         }
         return "failed";
+    }
+
+    static const char *EndName(SessionEnd end)
+    {
+        switch (end)
+        {
+        case SessionEnd::Gateway:
+            return "gateway";
+        case SessionEnd::Ttl:
+            return "ttl";
+        case SessionEnd::Lost:
+            break;
+        }
+        return "lost";
     }
 
     static const char *PhaseName(ServePhase phase)

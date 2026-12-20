@@ -892,7 +892,16 @@ int main(int argc, char **argv)
         {
             LOG_INFO("disconnected: --ttl reached");
             std::cerr << "\ndisconnected: --ttl reached\n";
+            ReportEvent(eventsFd, ServeProtocol::EndedEvent(SessionEnd::Ttl));
             return 0;
+        }
+
+        if (result == -EPERM)
+        {
+            LOG_INFO("disconnected: the gateway ended the session");
+            std::cerr << "\ndisconnected: the gateway ended the session\n";
+            ReportEvent(eventsFd, ServeProtocol::EndedEvent(SessionEnd::Gateway));
+            return 1;
         }
 
         std::cerr << "\ndisconnected\n";

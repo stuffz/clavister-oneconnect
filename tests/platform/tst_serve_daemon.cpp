@@ -16,6 +16,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <QDeadlineTimer>
 #include <QObject>
 #include <QTemporaryDir>
 #include <QTest>
@@ -33,6 +34,7 @@ namespace
     // so a daemon that does not wait for it is caught.
     constexpr const char *StoppedMarkEnv = "FAKE_LOGIN_STOPPED_MARK";
     constexpr std::chrono::milliseconds TeardownTime{300};
+    constexpr std::chrono::milliseconds UpTime{200};
     volatile std::sig_atomic_t stopRequested = 0;
 
     void RequestStop(int)
@@ -89,6 +91,23 @@ namespace
             {
                 pause();
             }
+        }
+        // Up for a moment, then ended the way the password names.
+        if (password == "ends" || password == "expires" || password == "drops")
+        {
+            report("connected");
+            std::this_thread::sleep_for(UpTime);
+            if (password == "ends")
+            {
+                report("ended gateway");
+                return 1;
+            }
+            if (password == "expires")
+            {
+                report("ended ttl");
+                return 0;
+            }
+            return 1;
         }
         if (password == "good")
         {
@@ -249,7 +268,46 @@ namespace
 
             QCOMPARE(Ask(socketPath, "disconnect\n"),
                      std::string("{\"result\":\"disconnected\"}\n"));
-            QVERIFY(Ask(socketPath, "status\n").rfind(R"({"phase":"idle",)", 0) == 0);
+            // A disconnect someone asked for needs no explaining.
+            QCOMPARE(Ask(socketPath, "status\n"),
+                     std::string(R"({"phase":"idle","connected":false})") + "\n");
+        }
+
+        void aSessionTheGatewayEndsIsNamed()
+        {
+            QCOMPARE(Ask(socketPath, "connect\nends\n123456\n"),
+                     std::string("{\"result\":\"connected\"}\n"));
+            QCOMPARE(StatusOnceIdle(),
+                     std::string(R"({"phase":"idle","ended":"gateway","connected":false})") + "\n");
+        }
+
+        void aSessionThatReachesItsTtlIsNamed()
+        {
+            QCOMPARE(Ask(socketPath, "connect\nexpires\n123456\n"),
+                     std::string("{\"result\":\"connected\"}\n"));
+            QCOMPARE(StatusOnceIdle(),
+                     std::string(R"({"phase":"idle","ended":"ttl","connected":false})") + "\n");
+        }
+
+        void aSessionThatDiesWithoutAWordIsLost()
+        {
+            QCOMPARE(Ask(socketPath, "connect\ndrops\n123456\n"),
+                     std::string("{\"result\":\"connected\"}\n"));
+            QCOMPARE(StatusOnceIdle(),
+                     std::string(R"({"phase":"idle","ended":"lost","connected":false})") + "\n");
+        }
+
+        // The reason belongs to the session that ended, not to the next login.
+        void aNewLoginClearsHowTheLastEnded()
+        {
+            QCOMPARE(Ask(socketPath, "connect\nends\n123456\n"),
+                     std::string("{\"result\":\"connected\"}\n"));
+            QVERIFY(StatusOnceIdle().find(R"("ended":"gateway")") != std::string::npos);
+
+            QCOMPARE(Ask(socketPath, "connect\nwrong\n123456\n"),
+                     std::string(R"({"result":"failed","reason":"password_refused"})") + "\n");
+            QCOMPARE(Ask(socketPath, "status\n"),
+                     std::string(R"({"phase":"idle","connected":false})") + "\n");
         }
 
         void aRefusedPasswordIsNamed()
@@ -401,6 +459,19 @@ namespace
         }
 
     private:
+        // The status once the login has exited, which it does on its own.
+        std::string StatusOnceIdle()
+        {
+            QDeadlineTimer deadline(std::chrono::seconds(5));
+            std::string status = Ask(socketPath, "status\n");
+            while (status.rfind(R"({"phase":"idle")", 0) != 0 && !deadline.hasExpired())
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                status = Ask(socketPath, "status\n");
+            }
+            return status;
+        }
+
         // Until it answers, which it does only once it catches SIGTERM.
         void Start()
         {

@@ -135,6 +135,39 @@ namespace
                      LoginFailure::Other);
         }
 
+        void endedEventsRoundTrip()
+        {
+            for (const SessionEnd end : {SessionEnd::Gateway, SessionEnd::Ttl})
+            {
+                const auto parsed = ServeProtocol::ParseChildEvent(ServeProtocol::EndedEvent(end));
+                QVERIFY(parsed.has_value());
+                QCOMPARE(parsed.value_or(ChildEvent{}).kind, ChildEventKind::Ended);
+                QCOMPARE(parsed.value_or(ChildEvent{}).end, end);
+            }
+
+            QCOMPARE(ServeProtocol::EndedEvent(SessionEnd::Gateway), std::string("ended gateway"));
+            QCOMPARE(ServeProtocol::EndedEvent(SessionEnd::Ttl), std::string("ended ttl"));
+        }
+
+        // Only the daemon knows a client died without a word; a client never says it.
+        void lostIsNotAChildEvent()
+        {
+            QVERIFY(!ServeProtocol::ParseChildEvent("ended lost").has_value());
+            QVERIFY(!ServeProtocol::ParseChildEvent("ended").has_value());
+            QVERIFY(!ServeProtocol::ParseChildEvent("ended nonsense").has_value());
+        }
+
+        void statusNamesHowTheLastSessionEnded()
+        {
+            QCOMPARE(ServeProtocol::WithPhase(ServePhase::Idle, SessionEnd::Gateway,
+                                              R"({"connected":false})"),
+                     std::string(R"({"phase":"idle","ended":"gateway","connected":false})"));
+            QCOMPARE(ServeProtocol::WithPhase(ServePhase::Idle, SessionEnd::Ttl, "{}"),
+                     std::string(R"({"phase":"idle","ended":"ttl"})"));
+            QCOMPARE(ServeProtocol::WithPhase(ServePhase::Idle, SessionEnd::Lost, "{}"),
+                     std::string(R"({"phase":"idle","ended":"lost"})"));
+        }
+
         void statusGetsThePhaseFirst()
         {
             QCOMPARE(ServeProtocol::WithPhase(ServePhase::Connecting, R"({"connected":false})"),

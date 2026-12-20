@@ -197,6 +197,7 @@ private:
         bool connected = false;
         bool disconnecting = false;
         LoginFailure failure = LoginFailure::Other;
+        std::optional<SessionEnd> end;
     };
 
     bool Listen()
@@ -483,6 +484,7 @@ private:
                 Answer(client, ServeProtocol::Reply(ServeResult::Busy));
                 return;
             }
+            lastEnd.reset();
             if (!StartChild(request))
             {
                 Answer(client, ServeProtocol::FailedReply(LoginFailure::Other));
@@ -518,7 +520,9 @@ private:
             Answer(client, ServeProtocol::Reply(ServeResult::Unavailable));
             return;
         }
-        Answer(client, ServeProtocol::WithPhase(Phase(), *status) + "\n");
+        const std::optional<SessionEnd> ended =
+            Phase() == ServePhase::Idle ? lastEnd : std::optional<SessionEnd>{};
+        Answer(client, ServeProtocol::WithPhase(Phase(), ended, *status) + "\n");
     }
 
     ServePhase Phase() const
@@ -668,6 +672,10 @@ private:
                 std::cerr << "serve: connected\n";
                 AnswerWaiting(Waiting::Connect, ServeProtocol::Reply(ServeResult::Connected));
             }
+            else if (event->kind == ChildEventKind::Ended)
+            {
+                child.end = event->end;
+            }
             else
             {
                 child.failure = event->failure;
@@ -689,6 +697,11 @@ private:
         else if (WIFSIGNALED(status))
         {
             std::cerr << "serve: client killed by signal " << WTERMSIG(status) << "\n";
+        }
+
+        if (child.connected && !child.disconnecting && !stopping)
+        {
+            lastEnd = child.end.value_or(SessionEnd::Lost);
         }
 
         AnswerWaiting(Waiting::Connect, ServeProtocol::FailedReply(child.failure));
@@ -759,6 +772,7 @@ private:
     std::list<Client> clients;
     Clock::time_point acceptResumes;
     Child child;
+    std::optional<SessionEnd> lastEnd;
     bool stopping = false;
 
     // For the signal handler, which can reach nothing else.
