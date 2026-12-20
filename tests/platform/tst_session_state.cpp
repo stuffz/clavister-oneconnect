@@ -55,6 +55,8 @@ namespace
         void followsNoLinkAtTheTemporaryFile();
         void removesTheFileWhenDone();
         void loadsNothingWhenMissing();
+        void loadsNothingThroughALink();
+        void loadsNothingFromAFifo();
     };
 
     void TestSessionState::formatsOneKeyPerLine()
@@ -169,10 +171,10 @@ namespace
         QCOMPARE(symlink(target.c_str(), (path + ".tmp").c_str()), 0);
 
         SessionStateFile file(path);
-        const bool written = file.Write(SampleState());
-        static_cast<void>(written);
+        QVERIFY(file.Write(SampleState()));
 
         QCOMPARE(ReadFile(target), std::string("untouched\n"));
+        QCOMPARE(ReadFile(path), SampleState().Format());
     }
 
     void TestSessionState::removesTheFileWhenDone()
@@ -194,6 +196,29 @@ namespace
     {
         QTemporaryDir dir;
         QVERIFY(!SessionStateFile::Load(dir.filePath("session").toStdString()).has_value());
+    }
+
+    // Root's --status reads a directory that may be the --serve user's: a
+    // link there must not point that read at another file.
+    void TestSessionState::loadsNothingThroughALink()
+    {
+        QTemporaryDir dir;
+        const std::string path = dir.filePath("session").toStdString();
+        const std::string target = dir.filePath("elsewhere").toStdString();
+        std::ofstream(target) << SampleState().Format();
+        QCOMPARE(symlink(target.c_str(), path.c_str()), 0);
+
+        QVERIFY(!SessionStateFile::Load(path).has_value());
+    }
+
+    // Opening a FIFO for reading waits for a writer, which never comes.
+    void TestSessionState::loadsNothingFromAFifo()
+    {
+        QTemporaryDir dir;
+        const std::string path = dir.filePath("session").toStdString();
+        QCOMPARE(mkfifo(path.c_str(), 0600), 0);
+
+        QVERIFY(!SessionStateFile::Load(path).has_value());
     }
 } // namespace
 

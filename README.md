@@ -4,7 +4,7 @@
 
 A Linux VPN client for Clavister OneConnect and other AnyConnect-compatible gateways, built on `libopenconnect`. Clavister ships no Linux client; this one speaks the same protocol and shows you what the tunnel actually did — it reconciles the routes the gateway pushed against what the kernel installed, and reports split vs full tunnel, DNS, MTU, and whether DTLS came up.
 
-Two binaries share one connection store: `oneconnect` (console, runs as root or with `CAP_NET_ADMIN`) and `oneconnect-gui` (Qt tray application, runs unprivileged — tun setup is delegated to a small pkexec-elevated helper).
+Two binaries share one connection store: `oneconnect` (console, runs as root or with an ambient `CAP_NET_ADMIN`) and `oneconnect-gui` (Qt tray application, runs unprivileged — tun setup is delegated to a small pkexec-elevated helper).
 
 ## Install
 
@@ -48,7 +48,7 @@ For a service with no terminal, `--credentials-stdin` reads the password and the
 printf '%s\n%s\n' "$password" "$otp" | sudo oneconnect --profile Work --credentials-stdin --ttl 12h
 ```
 
-`oneconnect --serve SOCKET --profile Work --ttl 12h` runs as a daemon for a program to drive: on the unix socket it answers `status`, `connect` (followed by the password and the one-time code, one line each) and `disconnect`, each with one JSON line, and runs every connect as a console client of its own with `--credentials-stdin`. When the gateway refuses a login, the reply says whether it was the password or the code; a cancelled login or a network error is a plain `failed`. It needs root or an ambient `CAP_NET_ADMIN`; [resources/linux/oneconnect.service](resources/linux/oneconnect.service) runs it as an ordinary user with that capability alone, and [50-oneconnect-serve.rules](resources/linux/50-oneconnect-serve.rules) lets that user set DNS on the VPN interface. `--connections PATH` reads saved connections from a file other than the one below. The protocol is in [src/core/serve_protocol.hpp](src/core/serve_protocol.hpp).
+`oneconnect --serve SOCKET --profile Work --ttl 12h` runs as a daemon for a program to drive: on the unix socket it answers `status`, `connect` (followed by the password and the one-time code, one line each) and `disconnect`, each with one JSON line, and runs every connect as a console client of its own with `--credentials-stdin`. When the gateway refuses a login with HTTP 401 or 403, the reply names the code if one was asked for and the password otherwise, which is right for a gateway that checks each form as it arrives; a cancelled login or a network error is a plain `failed`. It needs a profile with a username and a fixed `interface:`, and root or an ambient `CAP_NET_ADMIN`; without root it also refuses to start unless its binary, the connections file, vpnc-script and `cafile` are root's all the way up (see [docs/PRIVILEGE.md](docs/PRIVILEGE.md)). A client has 5 s to send its request. [resources/linux/oneconnect.service](resources/linux/oneconnect.service) runs it as an ordinary user with that capability alone, and [50-oneconnect-serve.rules](resources/linux/50-oneconnect-serve.rules) lets that user set DNS on the VPN interface. `--connections PATH` reads saved connections from a file other than the one below. The protocol is in [src/core/serve_protocol.hpp](src/core/serve_protocol.hpp).
 
 The console client asks the tunnel for fresh statistics every 2 s while connected, as the GUI does, so the DTLS watchdog ([docs/CLAVISTER.md](docs/CLAVISTER.md)) and the path MTU correction run there too.
 

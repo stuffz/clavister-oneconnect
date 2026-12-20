@@ -10,8 +10,6 @@
 #include "platform/session_state.hpp"
 #include "platform/single_instance.hpp"
 
-// --status: one JSON object with the same keys every time, null where a
-// value does not apply, so a reader decodes it into one fixed shape.
 // What --serve logs in to on a connect.
 struct ServedProfile
 {
@@ -20,6 +18,8 @@ struct ServedProfile
     std::string user;
 };
 
+// --status: one JSON object with the same keys every time, null where a
+// value does not apply, so a reader decodes it into one fixed shape.
 class StatusReport
 {
 public:

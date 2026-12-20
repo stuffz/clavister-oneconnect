@@ -28,7 +28,7 @@ set(SRC "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 
 set(CORE_TESTS dtls_watchdog duration ip4 redactor serve_protocol stored_password vpnc_environment
                vpn_session)
-set(PLATFORM_TESTS live_session serve_daemon session_state single_instance tun_protocol)
+set(PLATFORM_TESTS live_session privilege serve_daemon session_state single_instance tun_protocol)
 set(UI_TESTS piped_prompter profile_dialog status_report)
 
 function(add_unit_test directory name)
@@ -38,6 +38,8 @@ function(add_unit_test directory name)
     target_compile_options(tst_${name} PRIVATE -Wall -Wextra -Wshadow)
     # Named for where it sits, so `ctest -R core` runs one layer of them.
     add_test(NAME ${directory}/${name} COMMAND tst_${name})
+    # A daemon test that hangs fails in minutes, not at CTest's 25-minute default.
+    set_tests_properties(${directory}/${name} PROPERTIES TIMEOUT 120)
 endfunction()
 
 foreach(test IN LISTS CORE_TESTS)
@@ -59,5 +61,7 @@ endforeach()
 
 target_link_libraries(tst_vpnc_environment PRIVATE PkgConfig::OPENCONNECT)
 # vpn_session.hpp runs a real libopenconnect login and reaches the keychain.
-target_link_libraries(tst_vpn_session PRIVATE PkgConfig::OPENCONNECT PkgConfig::LIBSECRET)
+# It serves a fake gateway over TLS for the login to fail against.
+find_package(Qt6 REQUIRED COMPONENTS Network)
+target_link_libraries(tst_vpn_session PRIVATE PkgConfig::OPENCONNECT PkgConfig::LIBSECRET Qt6::Network)
 target_compile_definitions(tst_vpn_session PRIVATE QT_NO_KEYWORDS)

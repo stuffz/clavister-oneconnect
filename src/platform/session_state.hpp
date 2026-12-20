@@ -5,7 +5,6 @@
 #include <climits>
 #include <cstring>
 #include <ctime>
-#include <fstream>
 #include <map>
 #include <optional>
 #include <sstream>
@@ -128,17 +127,23 @@ public:
     SessionStateFile(const SessionStateFile &) = delete;
     SessionStateFile &operator=(const SessionStateFile &) = delete;
 
+    // Root's --status reads a directory that may be the --serve user's, so
+    // neither a link nor a FIFO there may steer or stall the read.
     static std::optional<SessionState> Load(const std::string &statePath)
     {
-        std::ifstream input(statePath);
-        if (!input)
+        const int fd = open(statePath.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0)
         {
             return std::nullopt;
         }
 
-        std::ostringstream content;
-        content << input.rdbuf();
-        return SessionState::Parse(content.str());
+        const std::optional<std::string> content = ReadRegularFile(fd);
+        close(fd);
+        if (!content)
+        {
+            return std::nullopt;
+        }
+        return SessionState::Parse(*content);
     }
 
     bool Write(const SessionState &state)
@@ -191,6 +196,42 @@ public:
     }
 
 private:
+    // Far above the six short lines Format() writes.
+    static constexpr std::size_t MaxFileSize = 4096;
+
+    static std::optional<std::string> ReadRegularFile(int fd)
+    {
+        struct stat info{};
+        if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode))
+        {
+            return std::nullopt;
+        }
+
+        std::string content;
+        char chunk[512];
+        for (;;)
+        {
+            const ssize_t count = read(fd, chunk, sizeof(chunk));
+            if (count < 0 && errno == EINTR)
+            {
+                continue;
+            }
+            if (count < 0)
+            {
+                return std::nullopt;
+            }
+            if (count == 0)
+            {
+                return content;
+            }
+            content.append(chunk, static_cast<std::size_t>(count));
+            if (content.size() > MaxFileSize)
+            {
+                return std::nullopt;
+            }
+        }
+    }
+
     static bool WriteAll(int fd, const std::string &content)
     {
         size_t done = 0;

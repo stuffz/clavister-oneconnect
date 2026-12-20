@@ -1,9 +1,12 @@
 #include "platform/serve_daemon.hpp"
 
 #include <chrono>
+#include <csignal>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <fcntl.h>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <thread>
@@ -24,6 +27,29 @@ namespace
 {
     constexpr const char *FakeLogin = "--fake-login";
     constexpr const char *IdleStatus = R"({"connected":false})";
+
+    // Where a connected fake login leaves a mark once SIGTERM has ended it.
+    // It takes a while to go, as a tunnel does while vpnc-script tears down,
+    // so a daemon that does not wait for it is caught.
+    constexpr const char *StoppedMarkEnv = "FAKE_LOGIN_STOPPED_MARK";
+    constexpr std::chrono::milliseconds TeardownTime{300};
+    volatile std::sig_atomic_t stopRequested = 0;
+
+    void RequestStop(int)
+    {
+        stopRequested = 1;
+    }
+
+    int StopSlowly(const std::string &mark)
+    {
+        while (stopRequested == 0)
+        {
+            pause();
+        }
+        std::this_thread::sleep_for(TeardownTime);
+        std::ofstream(mark) << "stopped\n";
+        return 0;
+    }
 
     int RunFakeLogin()
     {
@@ -50,6 +76,13 @@ namespace
 
         if (password == "good" && code == "123456")
         {
+            const char *mark = std::getenv(StoppedMarkEnv);
+            if (mark != nullptr)
+            {
+                static_cast<void>(signal(SIGTERM, RequestStop));
+                report("connected");
+                return StopSlowly(mark);
+            }
             report("connected");
             // Up until --serve sends SIGTERM, which ends us by default.
             for (;;)
@@ -140,11 +173,15 @@ namespace
         return static_cast<double>(now.tv_sec) + static_cast<double>(now.tv_nsec) / 1e9;
     }
 
+    // Long enough for the slowest test to send its request after dialling.
+    constexpr std::chrono::milliseconds RequestTimeout{1000};
+
     ServeConfig FakeConfig(const std::string &socketPath)
     {
         ServeConfig config;
         config.socketPath = socketPath;
         config.childArguments = {FakeLogin};
+        config.requestTimeout = RequestTimeout;
         config.status = []
         {
             return std::optional<std::string>(IdleStatus);
@@ -237,8 +274,15 @@ namespace
         // Stopping the daemon ends the login it runs, as systemd's stop must.
         void stoppingEndsTheTunnel()
         {
-            QCOMPARE(Ask(socketPath, "connect\ngood\n123456\n"),
-                     std::string("{\"result\":\"connected\"}\n"));
+            const std::string mark = directory.filePath("stopped").toStdString();
+            setenv(StoppedMarkEnv, mark.c_str(), 1);
+            const std::string answer = Ask(socketPath, "connect\ngood\n123456\n");
+            unsetenv(StoppedMarkEnv);
+            QCOMPARE(answer, std::string("{\"result\":\"connected\"}\n"));
+
+            // Stop() returns once the daemon has; the login must be gone by then.
+            Stop();
+            QVERIFY2(access(mark.c_str(), F_OK) == 0, "the daemon left its login running");
         }
 
         // `printf 'status\n' | socat - UNIX-CONNECT:...` closes its end for
@@ -271,6 +315,30 @@ namespace
             QVERIFY2(ProcessSeconds() - before < 0.3, "the daemon busy-looped during the login");
             QCOMPARE(Ask(socketPath, "disconnect\n"),
                      std::string("{\"result\":\"disconnected\"}\n"));
+        }
+
+        // A client that connects and says nothing would hold its descriptor
+        // for ever; enough of them and the daemon cannot accept anyone.
+        void aSilentClientIsAnsweredInvalid()
+        {
+            const int fd = Dial(socketPath);
+            if (fd < 0)
+            {
+                QFAIL("cannot reach the daemon");
+            }
+
+            const auto before = std::chrono::steady_clock::now();
+            std::string answer;
+            char chunk[64];
+            for (ssize_t got = recv(fd, chunk, sizeof(chunk), 0); got > 0;
+                 got = recv(fd, chunk, sizeof(chunk), 0))
+            {
+                answer.append(chunk, static_cast<std::size_t>(got));
+            }
+            close(fd);
+
+            QCOMPARE(answer, std::string("{\"result\":\"invalid\"}\n"));
+            QVERIFY(std::chrono::steady_clock::now() - before < 3 * RequestTimeout);
         }
 
         void aSecondDaemonLeavesALiveSocketAlone()
@@ -343,7 +411,8 @@ namespace
                     exitCode = daemon->Run();
                 });
             QVERIFY(WaitForSocket(socketPath));
-            QVERIFY(!Ask(socketPath, "status\n").empty());
+            QCOMPARE(Ask(socketPath, "status\n"),
+                     std::string(R"({"phase":"idle","connected":false})") + "\n");
         }
 
         void Stop()

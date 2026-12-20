@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
+#include <climits>
 #include <csignal>
 #include <cstring>
 #include <functional>
@@ -35,6 +37,9 @@ struct ServeConfig
 
     // The --status object, or nothing when the state cannot be read.
     std::function<std::optional<std::string>()> status;
+
+    // How long a client may take to send its whole request.
+    std::chrono::milliseconds requestTimeout{5000};
 };
 
 // oneconnect --serve: answers the plain-line protocol in core/serve_protocol.hpp
@@ -102,7 +107,8 @@ public:
         {
             std::vector<struct pollfd> watched;
             watched.push_back({wakePipe[0], POLLIN, 0});
-            watched.push_back({stopping ? -1 : listenFd, POLLIN, 0});
+            const bool accepting = !stopping && Clock::now() >= acceptResumes;
+            watched.push_back({accepting ? listenFd : -1, POLLIN, 0});
             watched.push_back({child.events, POLLIN, 0});
             // Once its request is in, a client is watched for a hang-up only:
             // POLLHUP comes without asking, and a half-close or a stray
@@ -113,7 +119,7 @@ public:
                 watched.push_back({client.fd, events, 0});
             }
 
-            if (poll(watched.data(), watched.size(), -1) < 0)
+            if (poll(watched.data(), watched.size(), PollTimeout()) < 0)
             {
                 if (errno == EINTR)
                 {
@@ -149,6 +155,7 @@ public:
                 ++index;
             }
 
+            AnswerLateClients();
             clients.remove_if(
                 [](const Client &client)
                 {
@@ -161,6 +168,12 @@ public:
     }
 
 private:
+    using Clock = std::chrono::steady_clock;
+
+    // After accept4() runs out of descriptors: the listening socket stays
+    // readable, so polling it at once would spin until a client leaves.
+    static constexpr std::chrono::seconds AcceptPause{1};
+
     enum class Waiting
     {
         Nothing,
@@ -173,6 +186,7 @@ private:
         int fd = -1;
         std::string buffer;
         Waiting waiting = Waiting::Nothing;
+        Clock::time_point requestDue;
     };
 
     struct Child
@@ -327,6 +341,44 @@ private:
         }
     }
 
+    // Until the first client's request is due, or the pause after running
+    // out of descriptors ends; for ever when neither is pending.
+    int PollTimeout() const
+    {
+        std::optional<Clock::time_point> next;
+        if (acceptResumes > Clock::now())
+        {
+            next = acceptResumes;
+        }
+        for (const Client &client : clients)
+        {
+            if (client.waiting == Waiting::Nothing && (!next || client.requestDue < *next))
+            {
+                next = client.requestDue;
+            }
+        }
+        if (!next)
+        {
+            return -1;
+        }
+
+        const auto left =
+            std::chrono::duration_cast<std::chrono::milliseconds>(*next - Clock::now()).count();
+        return static_cast<int>(std::clamp<long long>(left + 1, 0, INT_MAX));
+    }
+
+    void AnswerLateClients()
+    {
+        const Clock::time_point now = Clock::now();
+        for (Client &client : clients)
+        {
+            if (client.fd >= 0 && client.waiting == Waiting::Nothing && now >= client.requestDue)
+            {
+                Answer(client, ServeProtocol::Reply(ServeResult::Invalid));
+            }
+        }
+    }
+
     void Accept()
     {
         for (;;)
@@ -334,6 +386,11 @@ private:
             const int fd = accept4(listenFd, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
             if (fd < 0)
             {
+                if (errno == EMFILE || errno == ENFILE)
+                {
+                    std::cerr << "serve: accept: " << std::strerror(errno) << "\n";
+                    acceptResumes = Clock::now() + AcceptPause;
+                }
                 return;
             }
 
@@ -347,7 +404,8 @@ private:
                 continue;
             }
 
-            clients.push_back(Client{fd, {}, Waiting::Nothing});
+            clients.push_back(
+                Client{fd, {}, Waiting::Nothing, Clock::now() + config.requestTimeout});
         }
     }
 
@@ -382,11 +440,13 @@ private:
             }
             if (errno != EAGAIN && errno != EWOULDBLOCK)
             {
+                explicit_bzero(chunk, sizeof(chunk));
                 Drop(client);
                 return;
             }
             break;
         }
+        explicit_bzero(chunk, sizeof(chunk));
 
         ServeRequest request;
         const ParseState state = ServeProtocol::Parse(client.buffer, request);
@@ -564,9 +624,19 @@ private:
                 child.pending.append(chunk, static_cast<std::size_t>(received));
                 continue;
             }
+            if (received < 0 && errno == EINTR)
+            {
+                continue;
+            }
             if (received < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
             {
                 break;
+            }
+            // A pipe of our own fails only if something is badly wrong; the
+            // child is then waited for, which blocks until it exits.
+            if (received < 0)
+            {
+                std::cerr << "serve: reading the login's events: " << std::strerror(errno) << "\n";
             }
             // End of file: the child is exiting.
             HandleChildLines();
@@ -687,6 +757,7 @@ private:
     std::pair<dev_t, ino_t> ownSocket{0, 0};
     int wakePipe[2] = {-1, -1};
     std::list<Client> clients;
+    Clock::time_point acceptResumes;
     Child child;
     bool stopping = false;
 

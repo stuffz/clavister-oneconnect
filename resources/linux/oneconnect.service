@@ -21,7 +21,8 @@
 # DNS must go through systemd-resolved: ProtectSystem=strict keeps vpnc-script
 # from rewriting /etc/resolv.conf. vpnc-script picks resolved only when the
 # hosts: line of /etc/nsswitch.conf names `resolve` (Debian: libnss-resolve);
-# otherwise DNS stays on the physical link without an error.
+# otherwise the tunnel still comes up, DNS stays on the physical link, and
+# the journal shows vpnc-script failing to write /etc/resolv.conf.
 
 [Unit]
 Description=Clavister OneConnect VPN daemon
@@ -57,6 +58,8 @@ LimitCORE=0
 
 # The log, at /var/log/oneconnect/clavister-oneconnect/oneconnect.log.
 LogsDirectory=oneconnect
+# The log names the gateway, addresses and routes: for its user alone.
+LogsDirectoryMode=0700
 Environment=XDG_STATE_HOME=%L/oneconnect
 
 ProtectSystem=strict

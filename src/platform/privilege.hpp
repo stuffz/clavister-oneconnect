@@ -25,32 +25,71 @@ public:
                prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_IS_SET, CAP_NET_ADMIN, 0, 0) == 1;
     }
 
-    // Whether only root can change what is at `path`: the file and every
-    // directory above it, after resolving links, are root's and writable by
-    // no one else. What the capability-holding daemon runs must be.
+    // Whether only root can change what is at `path`: the lookup is walked
+    // one name at a time, links included, and every directory it passes
+    // through and the file at its end must be root's and writable by no one
+    // else. A link is as safe as the directory it sits in, so resolving
+    // first and checking the result would miss a link the user can repoint.
+    // What the capability-holding daemon runs or reads must pass.
     static bool RootControlled(const std::string &path)
     {
-        char resolved[PATH_MAX];
-        if (realpath(path.c_str(), resolved) == nullptr)
+        if (path.empty() || path.front() != '/' || !OwnedByRootAlone("/"))
         {
             return false;
         }
 
-        for (std::string current = resolved;;)
+        std::vector<std::string> pending = NamesReversed(path);
+        std::string current = "/";
+        int linksFollowed = 0;
+        while (!pending.empty())
         {
+            const std::string name = pending.back();
+            pending.pop_back();
+            if (name == ".")
+            {
+                continue;
+            }
+            if (name == "..")
+            {
+                current = Parent(current);
+                continue;
+            }
+
+            std::string next = current;
+            if (next != "/")
+            {
+                next += '/';
+            }
+            next += name;
             struct stat info{};
-            if (stat(current.c_str(), &info) != 0 || info.st_uid != 0 ||
-                (info.st_mode & static_cast<mode_t>(S_IWGRP | S_IWOTH)) != 0)
+            if (lstat(next.c_str(), &info) != 0)
             {
                 return false;
             }
-            if (current == "/")
+
+            if (!S_ISLNK(info.st_mode))
             {
-                return true;
+                if (!OwnedByRootAlone(next))
+                {
+                    return false;
+                }
+                current = next;
+                continue;
             }
-            const std::size_t slash = current.rfind('/');
-            current = slash == 0 ? "/" : current.substr(0, slash);
+
+            const std::string target = LinkTarget(next);
+            if (++linksFollowed > MaxLinksFollowed || target.empty())
+            {
+                return false;
+            }
+            const std::vector<std::string> names = NamesReversed(target);
+            pending.insert(pending.end(), names.begin(), names.end());
+            if (target.front() == '/')
+            {
+                current = "/";
+            }
         }
+        return true;
     }
 
     // In search order; the build directory last, so a freshly compiled tree
@@ -94,5 +133,54 @@ public:
         return "Creating the tun device and installing routes requires root or CAP_NET_ADMIN.\n"
                "Re-run with sudo, or run it from a systemd unit with\n"
                "AmbientCapabilities=CAP_NET_ADMIN (see resources/linux/oneconnect.service).";
+    }
+
+private:
+    // The kernel's own limit on links in one lookup (MAXSYMLINKS).
+    static constexpr int MaxLinksFollowed = 40;
+
+    static bool OwnedByRootAlone(const std::string &path)
+    {
+        struct stat info{};
+        return stat(path.c_str(), &info) == 0 && info.st_uid == 0 &&
+               (info.st_mode & static_cast<mode_t>(S_IWGRP | S_IWOTH)) == 0;
+    }
+
+    // The path's names, last first, so the next one is at the back.
+    static std::vector<std::string> NamesReversed(const std::string &path)
+    {
+        std::vector<std::string> names;
+        std::size_t start = 0;
+        while (start < path.size())
+        {
+            std::size_t end = path.find('/', start);
+            if (end == std::string::npos)
+            {
+                end = path.size();
+            }
+            if (end > start)
+            {
+                names.push_back(path.substr(start, end - start));
+            }
+            start = end + 1;
+        }
+        return {names.rbegin(), names.rend()};
+    }
+
+    static std::string Parent(const std::string &directory)
+    {
+        const std::size_t slash = directory.rfind('/');
+        return slash == 0 || slash == std::string::npos ? "/" : directory.substr(0, slash);
+    }
+
+    static std::string LinkTarget(const std::string &link)
+    {
+        char target[PATH_MAX];
+        const ssize_t length = readlink(link.c_str(), target, sizeof(target) - 1);
+        if (length <= 0)
+        {
+            return {};
+        }
+        return {target, static_cast<std::size_t>(length)};
     }
 };

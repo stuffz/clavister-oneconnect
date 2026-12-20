@@ -121,6 +121,12 @@ public:
         openconnect_set_loglevel(vpninfo, options.logLevel);
         openconnect_set_stats_handler(vpninfo, &VpnSession::StatsTrampoline);
 
+        // Turns off HTTP authentication, its only switch. With it on, a 401
+        // to a login form goes to Basic auth, which is disabled by default,
+        // and obtain_cookie answers -EINVAL: a wrong password would look like
+        // a broken gateway. Off, a 401 or 403 is -EPERM.
+        openconnect_set_webview_callback(vpninfo, nullptr);
+
         if (!options.reportedOs.empty())
         {
             openconnect_set_reported_os(vpninfo, options.reportedOs.c_str());

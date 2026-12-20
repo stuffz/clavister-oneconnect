@@ -1,5 +1,6 @@
 #include <cerrno>
 #include <chrono>
+#include <climits>
 #include <condition_variable>
 #include <csignal>
 #include <cstring>
@@ -367,6 +368,37 @@ namespace
         return 0;
     }
 
+    // What every login re-executes, as /proc/self/exe names it.
+    string OwnBinary()
+    {
+        char path[PATH_MAX];
+        const ssize_t length = readlink("/proc/self/exe", path, sizeof(path) - 1);
+        return length > 0 ? string(path, static_cast<std::size_t>(length)) : string();
+    }
+
+    // The first file --serve depends on that its own user could change, if any.
+    // Every login re-reads them, so each must stay as checked.
+    std::optional<string> FirstUserControlled(const ConnectionProfile &profile,
+                                              const string &connectionsPath)
+    {
+        std::vector<string> paths = {OwnBinary(), connectionsPath,
+                                     profile.vpncScript.empty() ? VpncScript::Find()
+                                                                : profile.vpncScript};
+        if (!profile.caFile.empty())
+        {
+            paths.push_back(profile.caFile);
+        }
+
+        for (const string &path : paths)
+        {
+            if (!Privilege::RootControlled(path))
+            {
+                return path.empty() ? string("(not found)") : path;
+            }
+        }
+        return std::nullopt;
+    }
+
     // Runs --serve after checking what every login will need, so a bad
     // profile fails at start, not on the first connect.
     int Serve(const string &socketPath, ProfileStore &store, const string &connectionsPath,
@@ -389,19 +421,24 @@ namespace
         }
 
         // Without root, the daemon's own user must not be able to choose what
-        // runs with its capability: vpnc_script, through the connections file.
-        const string script =
-            profile->vpncScript.empty() ? VpncScript::Find() : profile->vpncScript;
-        if (geteuid() != 0 &&
-            (connectionsPath.empty() || !Privilege::RootControlled(connectionsPath) ||
-             !Privilege::RootControlled(script)))
+        // runs with its capability or which gateway it trusts: the binary,
+        // the connections file, and the vpnc-script and CA file it names.
+        if (geteuid() != 0)
         {
-            std::cerr << "error: --serve without root needs --connections and vpnc-script\n"
-                         "       ('"
-                      << script
-                      << "') owned by root and writable by no one\n"
-                         "       else, all the way up to /\n";
-            return 2;
+            if (connectionsPath.empty())
+            {
+                std::cerr << "error: --serve without root needs --connections\n";
+                return 2;
+            }
+
+            const std::optional<string> exposed = FirstUserControlled(*profile, connectionsPath);
+            if (exposed)
+            {
+                std::cerr << "error: --serve without root needs '" << *exposed
+                          << "' owned by root\n"
+                             "       and writable by no one else, all the way up to /\n";
+                return 2;
+            }
         }
 
         // Its user may signal it, so it must not dump core: a dump would hold

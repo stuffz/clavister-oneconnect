@@ -18,7 +18,10 @@
 //   disconnect\n                     -> {"result":"disconnected"} once it is down,
 //                                       {"result":"not_connected"} or
 //                                       {"result":"not_ours"}
+//   anything else, a request too long -> {"result":"invalid"}
+//   or none within the time allowed
 //
+// "failed" also covers a login that could not be started (pipe or fork).
 // One request per connection; each answer is one JSON line. The console
 // client the daemon starts reports back on --events-fd with "connected" or
 // "failed <reason>".
