@@ -55,18 +55,19 @@ namespace
 
     void TestIp4::masksAnAddressToItsNetwork()
     {
-        QCOMPARE(Ip4::NetworkAddress("10.0.250.11", "255.255.255.0"), std::string("10.0.250.0"));
-        QCOMPARE(Ip4::NetworkAddress("10.0.250.11", "255.255.255.255"),
-                 std::string("10.0.250.11"));
-        QCOMPARE(Ip4::NetworkAddress("192.168.1.91", "255.255.0.0"), std::string("192.168.0.0"));
+        QCOMPARE(Ip4::NetworkAddress("198.51.100.11", "255.255.255.0"),
+                 std::string("198.51.100.0"));
+        QCOMPARE(Ip4::NetworkAddress("198.51.100.11", "255.255.255.255"),
+                 std::string("198.51.100.11"));
+        QCOMPARE(Ip4::NetworkAddress("198.51.100.91", "255.255.0.0"), std::string("198.51.0.0"));
     }
 
     void TestIp4::returnsEmptyWhenTheNetworkInputDoesNotParse()
     {
         QVERIFY(Ip4::NetworkAddress(nullptr, "255.255.255.0").empty());
-        QVERIFY(Ip4::NetworkAddress("10.0.250.11", nullptr).empty());
+        QVERIFY(Ip4::NetworkAddress("198.51.100.11", nullptr).empty());
         QVERIFY(Ip4::NetworkAddress("not-an-address", "255.255.255.0").empty());
-        QVERIFY(Ip4::NetworkAddress("10.0.250.11", "/24").empty());
+        QVERIFY(Ip4::NetworkAddress("198.51.100.11", "/24").empty());
     }
 } // namespace
 

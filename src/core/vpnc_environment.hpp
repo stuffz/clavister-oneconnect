@@ -107,7 +107,7 @@ private:
 
     // vpnc-script wants split routes indexed:
     //   CISCO_SPLIT_INC=2
-    //   CISCO_SPLIT_INC_0_ADDR=10.0.10.0
+    //   CISCO_SPLIT_INC_0_ADDR=192.0.2.0
     //   CISCO_SPLIT_INC_0_MASK=255.255.255.0
     //   CISCO_SPLIT_INC_0_MASKLEN=24
     static void AddSplitList(std::map<std::string, std::string> &env, const std::string &prefix,
@@ -132,7 +132,7 @@ private:
             const std::string network = route.substr(0, slash);
             const std::string suffix = route.substr(slash + 1);
 
-            // The gateway sends either form; Clavister sends dotted-quad masks.
+            // Gateways send either form: a prefix length or a dotted-quad mask.
             const bool dotted = suffix.find('.') != std::string::npos;
             const std::string mask = dotted ? suffix : Ip4::MaskFromPrefix(std::stoi(suffix));
             const int length = dotted ? Ip4::PrefixLength(suffix.c_str()) : std::stoi(suffix);

@@ -4,11 +4,11 @@
 
 // Decides what to do when DTLS disappears from a tunnel that had it.
 //
-// Some gateways (Clavister NetWall, at the X-DTLS-Rekey-Time they advertise)
-// refuse the DTLS rehandshake they themselves asked for, then keep their side
-// of the association open and route return traffic into it. openconnect falls
-// back to TLS for sending, retries the dead session ID every attempt period,
-// and never escalates. The only recovery is a new CONNECT, which this asks for
+// A gateway can refuse, at the X-DTLS-Rekey-Time it advertised, the DTLS
+// rehandshake it asked for itself, then keep its side of the association
+// open and route return traffic into it. openconnect falls back to TLS for
+// sending, retries the dead session ID every attempt period, and never
+// escalates. The only recovery is a new CONNECT, which this asks for
 // by having the caller pause and re-enter the mainloop.
 //
 // Pure logic with the clock passed in, so it can be tested without openconnect.

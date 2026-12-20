@@ -125,7 +125,7 @@ public:
     }
 
 private:
-    // Split includes arrive as "10.0.10.0/24" or "10.0.10.0/255.255.255.0"
+    // Split includes arrive as "192.0.2.0/24" or "192.0.2.0/255.255.255.0"
     // depending on the gateway; KernelRoute::ToCidr() is prefix-length form.
     static std::string Normalise(const std::string &route)
     {

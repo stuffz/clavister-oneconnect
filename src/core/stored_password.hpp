@@ -2,10 +2,10 @@
 
 // Decides whether a failed login is the stored password's fault.
 //
-// Clavister checks the password before it sends the OTP form, and answers a
-// wrong one with a 401 right there. So once a later form arrives without
-// asking for the password again, the gateway has accepted it, and a failure
-// after that is the one-time code. Forgetting the password then only makes
+// A gateway that checks each form as it arrives refuses a wrong password at
+// its own form. So once a later form arrives without asking for the password
+// again, the gateway has accepted it, and a failure after that is the
+// one-time code. Forgetting the password then only makes
 // the user type it again; keeping a rejected one retries it into a lockout.
 enum class FormFields
 {

@@ -113,8 +113,8 @@ namespace
                      ChildEventKind::Connected);
         }
 
-        // Clavister checks the password before it sends the code form, so a
-        // refusal after the code was asked for is the code's.
+        // A gateway that checks each form asks for the code only once the
+        // password passed, so a refusal after the code was asked for is the code's.
         void aRefusalIsClassifiedByWhatWasAskedFor()
         {
             QCOMPARE(ClassifyLoginFailure(LoginVerdict::Refused, CredentialUse{false, false}),

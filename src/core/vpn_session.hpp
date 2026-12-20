@@ -30,8 +30,8 @@
 
 struct SessionOptions
 {
-    // FQDN, not an IP: Clavister's "Host Name" restriction rejects tunnel
-    // requests by IP with HTTP 500 even after TLS and authentication succeed.
+    // FQDN, not an IP: with Clavister's "Host Name" restriction set, a tunnel
+    // request by IP gets HTTP 500 even after TLS and authentication succeed.
     std::string gateway;
 
     std::string protocol = "anyconnect";
@@ -738,8 +738,8 @@ private:
     }
 
     // The first password-type field of the exchange is the login password: a
-    // RADIUS challenge arrives as a later form, so ordering already excludes
-    // the one-time code. Names only exclude obvious second factors, for the
+    // second factor on a later form comes after it, so ordering already
+    // excludes the one-time code. Names only exclude obvious second factors, for the
     // rare gateway that puts both in one form.
     //
     // Not a pure predicate: it marks the first password field as seen, so call

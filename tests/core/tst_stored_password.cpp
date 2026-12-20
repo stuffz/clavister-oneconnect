@@ -27,7 +27,7 @@ namespace
         QVERIFY(!tracker.ShouldForget());
     }
 
-    // Clavister answers a wrong password with a 401 before any OTP form.
+    // A gateway that checks each form refuses a wrong password at its own form.
     void TestStoredPassword::forgetsAPasswordRejectedAtItsOwnForm()
     {
         StoredPasswordTracker tracker;
@@ -39,7 +39,7 @@ namespace
         QVERIFY(tracker.ShouldForget());
     }
 
-    // The OTP form only arrives once the password passed, so a failure after
+    // A later form arrives only once the password passed, so a failure after
     // it is the one-time code.
     void TestStoredPassword::keepsAPasswordWhenALaterFormFails()
     {

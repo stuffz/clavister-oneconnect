@@ -62,7 +62,7 @@ Logging is always on, at `~/.local/state/clavister-oneconnect/oneconnect.log`. `
 
 ## Documentation
 
-- [docs/CLAVISTER.md](docs/CLAVISTER.md) — gateway quirks: the Host Name trap, the plasma-nm bug, the three-form auth exchange, the DTLS rekey that strands the tunnel
+- [docs/CLAVISTER.md](docs/CLAVISTER.md) — gateway quirks: the Host Name trap, the plasma-nm bug, logins over several forms, the DTLS rekey that strands the tunnel
 - [docs/PRIVILEGE.md](docs/PRIVILEGE.md) — the unprivileged GUI and the helper split
 
 ## Licence

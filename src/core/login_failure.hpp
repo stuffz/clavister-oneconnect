@@ -22,8 +22,9 @@ struct CredentialUse
     bool codeSent = false;
 };
 
-// Clavister checks the password before it sends the one-time code form (see
-// docs/CLAVISTER.md), so a code that was asked for means the password passed.
+// A gateway that checks each form as it arrives asks for the code only once
+// the password passed (docs/CLAVISTER.md), so a code that was asked for means
+// the refusal was the code's.
 inline LoginFailure ClassifyLoginFailure(LoginVerdict verdict, CredentialUse use)
 {
     if (verdict == LoginVerdict::NotRefused)

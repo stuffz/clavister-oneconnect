@@ -152,7 +152,7 @@ namespace
                  std::optional<std::string>(Password));
     }
 
-    // Clavister's third form: name 'otp', label 'OTP:', OC_FORM_OPT_TEXT.
+    // A second factor sent as a text field rather than a password field.
     void TestPipedPrompter::answersCodeSentAsText()
     {
         PipedPrompter prompter = MakePrompter();

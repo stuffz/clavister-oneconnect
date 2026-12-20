@@ -5,7 +5,7 @@
 #include <vector>
 
 // Front-end for the authentication exchange. The gateway decides what to ask
-// and when -- a RADIUS challenge arrives as a *second* form after the first
+// and when -- a second factor may come as a later form once the first
 // succeeds -- so implementations must build their prompts at runtime.
 struct AuthChoice
 {
